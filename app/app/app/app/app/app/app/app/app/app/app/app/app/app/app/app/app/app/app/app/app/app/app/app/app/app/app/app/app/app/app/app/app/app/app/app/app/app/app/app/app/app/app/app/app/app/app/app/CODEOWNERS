@@ -1,0 +1,19 @@
+# Cross-team changes require review from the owning team.
+# Replace the placeholders with real GitHub handles, or with team slugs
+# (@org/ee-team) if you create GitHub Teams under an organization.
+
+# Default: anyone on the project
+*                       @cs-lead @ee-lead
+
+# EE-owned
+/firmware/              @ee-lead @ee-dev2
+/docs/04-firmware-state-machine.md  @ee-lead
+
+# CS-owned
+/app/                   @cs-lead @cs-dev2
+/backend/               @cs-lead @cs-dev2
+
+# Shared contract — BOTH teams must approve changes here
+/docs/05-data-model.md  @cs-lead @ee-lead
+/docs/01-requirements.md @cs-lead @ee-lead
+/.github/               @cs-lead @ee-lead

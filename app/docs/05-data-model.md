@@ -1,0 +1,127 @@
+# 05 — Data Model and Contract
+
+**This file is the integration contract between the three subsystems.** Changing it requires approval from both team leads (enforced by `CODEOWNERS`). If you need a field, open a PR against this file first, then implement.
+
+## Firestore structure
+
+```
+households/{householdId}
+    name: string
+    memberUids: string[]
+    locale: string                 // "en-US" | "en-GB" — resolves DD/MM vs MM/DD (DT-2)
+    notifyHour: number             // 0-23, local time for FR-10
+    createdAt: timestamp
+
+households/{householdId}/items/{itemId}
+    gtin: string | null
+    name: string | null
+    brand: string | null
+    category: string | null
+    expiryDate: timestamp | null
+    expiryPrecision: "DAY" | "MONTH" | null
+    expiryStatus: "CONFIRMED" | "NEEDS_CONFIRMATION" | "MANUAL" | "NONE"
+    expirySource: "OCR" | "USER" | "NONE"
+    manufactureDate: timestamp | null      // DT-2 R6
+    quantity: number                       // default 1
+    consumed: boolean                      // FR-12
+    consumedAt: timestamp | null
+    needsProduct: boolean                  // DT-1 A5
+    needsDate: boolean                     // DT-1 A6
+    imagePath: string | null               // Cloud Storage path
+    deviceId: string | null
+    createdAt: timestamp
+    updatedAt: timestamp
+
+households/{householdId}/items/{itemId}/debug/ocr
+    rawText: string
+    candidates: [{ text, parsedDate, confidence, rule, accepted, reason }]
+    ocrLatencyMs: number
+
+products/{gtin}                    // shared lookup cache, readable by all authed users
+    name: string
+    brand: string
+    category: string
+    source: "openfoodfacts" | "manual"
+    fetchedAt: timestamp
+
+devices/{deviceId}
+    householdId: string
+    lastSeenAt: timestamp
+    firmwareVersion: string
+```
+
+`expiryStatus` values map directly to DT-2 actions: `CONFIRMED` from A1, `NEEDS_CONFIRMATION` from A2, `MANUAL` when a user typed it, `NONE` when there is no date.
+
+The `debug/ocr` subcollection is what lets you compute NFR-02 against real traffic instead of only the corpus. Keep it; strip it before any public demo if you are worried about clutter.
+
+## Device → cloud request
+
+`POST https://<region>-<project>.cloudfunctions.net/ingestScan`
+
+Headers:
+```
+Authorization: Bearer <device token>
+Content-Type: multipart/form-data
+```
+
+Parts:
+
+| Part | Type | Required | Notes |
+|---|---|---|---|
+| `gtin` | text | no | Absent when the barcode did not decode (DT-1 R5/R6) |
+| `deviceId` | text | yes | Maps to a household via `devices/{deviceId}` |
+| `capturedAt` | text | yes | ISO 8601 UTC, from the SNTP-synced clock |
+| `image` | file | no | JPEG, ≤ 512 KB. Absent means barcode-only scan |
+| `queued` | text | no | `"true"` when replayed from the offline queue |
+
+Response `200`:
+```json
+{ "itemId": "abc123", "needsProduct": false, "needsDate": true, "status": "NEEDS_CONFIRMATION" }
+```
+
+Response `4xx/5xx`: firmware treats any non-2xx as an upload failure and enters DT-4 R2.
+
+The firmware must not parse the response body beyond checking the status code. Everything the user needs to see arrives through the app.
+
+## Firestore security rules sketch
+
+Satisfies FR-13 and NFR-04. Test these with the rules emulator (TC-I-05), not by clicking around.
+
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{db}/documents {
+
+    function isMember(hid) {
+      return request.auth != null
+        && request.auth.uid in get(/databases/$(db)/documents/households/$(hid)).data.memberUids;
+    }
+
+    match /households/{hid} {
+      allow read, update: if isMember(hid);
+      allow create: if request.auth != null;
+
+      match /items/{itemId} {
+        allow read, write: if isMember(hid);
+        match /debug/{doc} {
+          allow read: if isMember(hid);
+          allow write: if false;      // Cloud Functions only, via Admin SDK
+        }
+      }
+    }
+
+    match /products/{gtin} {
+      allow read: if request.auth != null;
+      allow write: if false;          // Cloud Functions only
+    }
+
+    match /devices/{deviceId} {
+      allow read, write: if false;    // Cloud Functions only
+    }
+  }
+}
+```
+
+## Versioning
+
+Add `schemaVersion: 1` to every item document from day one. When you change the shape mid-semester — and you will — you can migrate instead of wiping the database the week before the demo.
