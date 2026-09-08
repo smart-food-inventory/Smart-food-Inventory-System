@@ -1,0 +1,11 @@
+analyzer:
+  exclude:
+    - recovered/**
+    - backend/**
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
+    - linux/**
