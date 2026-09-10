@@ -1,100 +1,51 @@
-# Smart Pantry — Automated Food Inventory System
+Final Project
+Customer Request:
+Our household regularly throws away food because we forget what we have and when it expires. Checking the date on every package is tedious, and by the time we notice something has gone bad, it's too late to use it. We would like a small device in the kitchen that lets us scan groceries as we put them away. It should recognize each product from its barcode, read the expiration date printed on the package, and save both to a shared inventory. We want a phone app that shows everything we have, sorted by what expires first, and warns us a few days before something goes bad so we can use it in time. Items without barcodes, like fruits and vegetables, should be easy to add by hand, and we need a way to mark things as used up. Everyone in the house should see the same list on their own phone, our data should stay private to our household, and the whole system must be simple enough for someone non-technical to use without help.
 
-> Senior Project, CS/EE External Collaboration. Rename this repo and this heading to your official project title.
+User Stories:
+As a household member, I should be able to login to keep a personalized, household record of items and their respective quality.
 
-A semi-automated household food inventory system. A user scans a product's barcode and photographs its printed date; the system identifies the product, extracts the expiration date, and tracks it in a mobile app so food gets eaten before it is thrown out.
+As a household member, I should NOT be able to login if I have inputted wrong information so that my login is personalized and secure.
 
-## Stack
+As a household member, I should be able to tap a button that adds items by scanning a barcode to log the item and its expiration date.
 
-| Layer | Technology | Owning team |
-|---|---|---|
-| Capture device | ESP32-S3, UART barcode scanner, Arducam Mega 5MP | EE |
-| Firmware | ESP-IDF (C), Wi-Fi, HTTPS upload | EE |
-| Cloud | Firebase Realtime Database | CS |
-| OCR + date parsing | Flask + OpenCV + Tesseract, run on a laptop | CS |
-| Mobile app | Flutter (Android first, iOS if time allows) | CS |
+As a household member, I should be able to manually input item information so that when the barcode is unable to be scanned, I can still add items to my record.
 
-## Repository layout
+As a household member, I should NOT be able to input an invalid expiration date ( date < current date) so that the items remain valid.
 
-```
-firmware/      ESP-IDF project for the ESP32-S3 capture device
-backend/       Flask + OpenCV + Tesseract OCR service (runs on a laptop)
-app/           Flutter mobile application
-docs/          Requirements, architecture, decision tables, test plan, traceability, user stories
-scripts/       One-off setup scripts (GitHub backlog seeding)
-.github/       CI workflows, issue and PR templates
-```
+As a household member, I should be notified when items are about to expire and have them appear near the top of the list so that I am aware of spoiled/spoiling items.
 
-The three code directories are placeholders in this scaffold — create them with the real toolchains (`idf.py create-project`, `firebase init functions`, `flutter create`) and commit them on separate branches.
+As a household member, I should be able to remove items from the record so that my inventory is kept up to date.
 
-## Documentation index
 
-| Doc | What it answers |
-|---|---|
-| [docs/01-requirements.md](docs/01-requirements.md) | What the system must do, with numbered IDs |
-| [docs/02-architecture.md](docs/02-architecture.md) | How the pieces talk to each other |
-| [docs/03-decision-tables.md](docs/03-decision-tables.md) | Exact logic for scan handling and date acceptance |
-| [docs/04-firmware-state-machine.md](docs/04-firmware-state-machine.md) | Device states, transitions, and the readiness truth table |
-| [docs/05-data-model.md](docs/05-data-model.md) | Firestore schema and the firmware/cloud contract |
-| [docs/06-test-plan.md](docs/06-test-plan.md) | Test levels, tooling, and the golden corpus |
-| [docs/07-traceability.md](docs/07-traceability.md) | Requirement → design → test mapping |
-| [docs/08-user-stories.md](docs/08-user-stories.md) | Personas, epics, stories, release plan, demo script |
-| [docs/09-code-review.md](docs/09-code-review.md) | Review of the existing code, ranked fix list |
 
-## Getting started
+Validation Sketch:
+<img width="720" height="467" alt="validation_sketch_v2" src="https://github.com/user-attachments/assets/21e99ce0-6cb7-443a-8f89-9f803c0a642f" />
 
-Each subsystem has its own setup. Until the directories exist, this is the intended shape:
+The validation sketch demonstrate the workflow of the app and user interactions Validation Sketch
+LoFi Prototype:
+<img width="971" height="692" alt="figna smart fg" src="https://github.com/user-attachments/assets/0369e5b3-bcfa-4ad2-8ae4-a7aae34cc045" />
 
-**Firmware**
-```bash
-cd firmware
-idf.py set-target esp32s3
-idf.py menuconfig      # set Wi-Fi credentials and API endpoint
-idf.py build flash monitor
-```
+The Low-Fidelity prototype shows how the application will look like at its simples form Low-Fi Prototype
 
-**OCR backend**
-```bash
-cd backend
-python -m venv .venv
-.venv\Scripts\activate          # Windows;  source .venv/bin/activate on macOS/Linux
-pip install -r requirements.txt
-copy config.example.py config.py  # then set ESP32_URL and TESSERACT_CMD
-pytest                            # unit tests: no camera, no ESP32 needed
-python app.py                     # serves on :5000
-python app.py viewer              # live ROI viewer for aiming the camera
-```
+Acceptance Criteria:
+Happy Paths:
+GIVEN I am on the Welcome-Screen, WHEN I tap "Enter App", THEN I should be taken to the Login-Screen AND I should see input fields for "Email" and "Password" with a "Log In" button.
+GIVEN I am on the Login-Screen, WHEN I input a registered email AND I input the correct password AND I tap "Log In", THEN I should be taken to the Inventory-Screen.
+GIVEN I am logged in AND today is 09/10/2026, WHEN I scan a carton of milk AND its label reads "EXP 09/20/2026", THEN I should see "Milk – expires in 10 days" on the Inventory-Screen.
+GIVEN I am on the Inventory-Screen AND Spinach expires 09/12/2026 AND Cheese expires 10/01/2026, WHEN the screen loads, THEN I should see Spinach listed above Cheese.
+GIVEN I am on the Add-Item-Screen AND today is 09/10/2026, WHEN I input "Apples" for name AND I select 09/17/2026 for expiration date AND I tap "Save", THEN I should be taken back to the Inventory-Screen AND I should see "Apples – expires in 7 days".
+GIVEN Yogurt expires 09/12/2026 AND today is 09/10/2026, WHEN the daily expiration check runs, THEN I should receive a notification saying "Yogurt expires in 2 days".
+GIVEN I am on the Inventory-Screen, WHEN I tap "Eaten" on Eggs, THEN Eggs should be removed from the list AND I should receive no more reminders for it.
 
-**App**
-```bash
-cd app
-flutter pub get
-flutter test
-flutter run
-```
+Sad Paths:
+GIVEN I am on the Login-Screen, WHEN I input a registered email AND I input a wrong password AND I tap "Log In", THEN I should see "Incorrect email or password".
+GIVEN I am on the Login-Screen, WHEN I leave any input box empty AND I tap "Log In", THEN I should see "Please enter both email and password".
+GIVEN I am on the Add-Item-Screen, WHEN I leave the name box empty AND I tap "Save", THEN I should see "Please enter an item name".
+GIVEN I am on the Add-Item-Screen, WHEN I input "Bread" for name AND I do not select an expiration date AND I tap "Save", THEN I should see "Please select an expiration date".
+GIVEN I am on the Add-Item-Screen AND today is 09/10/2026, WHEN I input "Bread" for name AND I select 09/01/2026 AND I tap "Save", THEN I should see "Expiration date cannot be in the past".
+GIVEN I am logged in, WHEN I scan an item AND the barcode cannot be read, THEN I should see "Barcode not recognized. Please enter the item name."
+GIVEN I am logged in, WHEN I scan an item AND the expiration date cannot be read, THEN I should see "Expiration date not found. Please enter the date." AND the item should show "Needs date" on the Inventory-Screen.
+GIVEN I am logged in, WHEN I scan an item AND the label only shows "MFG 08/01/2026", THEN I should see "Only a manufacture date was found. Please enter the expiration date."
+GIVEN the device has no internet connection, WHEN I scan an item, THEN the scan should be saved on the device AND the item should appear on the Inventory-Screen once the connection returns.
 
-## Secrets
-
-Nothing secret goes in the repo. Wi-Fi credentials live in `sdkconfig.local` (gitignored), cloud keys live in Firebase environment config, and the Flutter app reads `firebase_options.dart` generated by FlutterFire. If you commit a key by accident, rotate it — do not just delete the commit.
-
-## Team
-
-| Name | Team | Area of ownership |
-|---|---|---|
-| _TBD_ | EE | Firmware, scanner integration |
-| _TBD_ | EE | Camera, capture quality, power |
-| _TBD_ | CS | Cloud functions, OCR, date parsing |
-| _TBD_ | CS | Flutter app, notifications |
-
-## Milestones
-
-Fill these in from your course syllabus. Suggested shape:
-
-| Milestone | Target | Exit criteria |
-|---|---|---|
-| M1 Skeleton | Week 4 | Device posts a hardcoded record; app shows it |
-| M2 Vertical slice | Week 7 | Real barcode → real product name in app |
-| M3 OCR path | Week 10 | Photo → parsed date, precision measured on corpus |
-| M4 Feature complete | Week 12 | All FR-xx implemented, notifications working |
-| M5 Freeze | Week 13 | No new features; bug fixes and demo rehearsal only |
-| M6 Demo + report | Week 14 | Live demo, final report, poster |
