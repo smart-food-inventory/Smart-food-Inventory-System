@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import 'home_shell.dart';
+import 'login_screen.dart';
 
 /// Design tokens for the FreshTrack welcome screen.
 class _Ft {
@@ -24,22 +24,13 @@ class _Ft {
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
 
-  // TODO(#2): Replace with Firebase Auth. We do not have Firebase Auth wired
-  // up yet, so "Get Started" drops straight into the app and "Log In" is a
-  // no-op with a notice. Once auth lands this should push the Login-Screen
-  // instead, per issue #1's acceptance criteria.
-  void _enterApp(BuildContext context) {
-    Navigator.pushReplacement(
+  /// Both buttons land on the Login-Screen, which offers email sign-in,
+  /// account creation and Google. AuthGate swaps this screen out for the
+  /// inventory as soon as a user exists.
+  void _openLogin(BuildContext context) {
+    Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const HomeShell()),
-    );
-  }
-
-  void _logIn(BuildContext context) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Log in is not wired up yet - waiting on Firebase Auth.'),
-      ),
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
     );
   }
 
@@ -93,7 +84,7 @@ class WelcomeScreen extends StatelessWidget {
               SizedBox(
                 height: 56,
                 child: ElevatedButton(
-                  onPressed: () => _enterApp(context),
+                  onPressed: () => _openLogin(context),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: _Ft.green,
                     foregroundColor: Colors.white,
@@ -119,7 +110,7 @@ class WelcomeScreen extends StatelessWidget {
                 color: _Ft.loginCard,
                 borderRadius: BorderRadius.circular(16),
                 child: InkWell(
-                  onTap: () => _logIn(context),
+                  onTap: () => _openLogin(context),
                   borderRadius: BorderRadius.circular(16),
                   child: Container(
                     height: 52,
