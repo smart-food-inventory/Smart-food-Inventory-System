@@ -48,12 +48,12 @@ class _CalendarScreenState extends State<CalendarScreen> {
       body: StreamBuilder(
         stream: ref.onValue,
         builder: (context, snapshot) {
-          if (!snapshot.hasData) return const CircularProgressIndicator();
+          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
 
           final data = snapshot.data!.snapshot.value;
-          if (data == null) return const Text("No data");
-
-          final map = Map<dynamic, dynamic>.from(data as Map);
+          final map = data is Map
+            ? Map<dynamic, dynamic>.from(data)
+            : <dynamic, dynamic>{};
           final events = buildEvents(map);
 
           // *********** YEAR VIEW (With item "dots")
