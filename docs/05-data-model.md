@@ -2,6 +2,24 @@
 
 **This file is the integration contract between the three subsystems.** Changing it requires approval from both team leads (enforced by `CODEOWNERS`). If you need a field, open a PR against this file first, then implement.
 
+## Current app storage (interim)
+
+Until the household model in #5 is built, the app stores data in Firebase **Realtime Database** (not Firestore), under each signed-in user's Firebase Auth uid:
+
+```
+users/{uid}/fridge_items/{itemId}
+  name: string
+  fullness: string     // "🌕 Full" | "🌔 3/4" | "🌓 1/2" | "🌒 1/4" | "🌑 Empty"
+  expiration: string   // "YYYY-MM-DD"
+  type: string         // "barcode" | "produce" | "leftovers"
+  barcode: string      // "" when the item was not scanned
+
+users/{uid}/shopping_cart/{itemId}
+  name: string
+```
+
+`database.rules.json` lets a user read and write only `users/{their uid}`. The app no longer reads the old top-level `fridge_items`, `shopping_cart` and `scan_queue` paths. Once these rules are published, anything still writing to those paths (the ESP32 test scans in `scan_queue`) is blocked until devices are linked to an account.
+
 ## Firestore structure
 
 ```
