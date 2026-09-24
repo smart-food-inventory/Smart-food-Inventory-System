@@ -1,8 +1,8 @@
 import 'dart:convert';
 
-import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import '../services/user_db.dart';
 
 class AddItemScreen extends StatefulWidget {
   const AddItemScreen({super.key});
@@ -39,13 +39,13 @@ class _AddItemScreenState extends State<AddItemScreen> {
 
   void _listenForBarcodes() {
     // Monitor Firebase for new items added by ESP32
-    FirebaseDatabase.instance.ref("fridge_items").onChildAdded.listen((event) {
+    userRef("fridge_items").onChildAdded.listen((event) {
       final item = Map<String, dynamic>.from(event.snapshot.value as Map);
       
       // If it was just added with "PENDING" expiration, show popup
       if (item["expiration"] == "PENDING" && item["source"] == "scan") {
         // Remove the temporary item
-        FirebaseDatabase.instance.ref("fridge_items/${event.snapshot.key}").remove();
+        userRef("fridge_items/${event.snapshot.key}").remove();
         
         // Show popup to set expiration
         _showBarcodeExpirationPopup(item["name"] ?? "Unknown", item["barcode"] ?? "");
@@ -149,7 +149,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
                 ElevatedButton(
                   onPressed: scanDate.isEmpty ? null : () {
                     // Saving to Firebase
-                    FirebaseDatabase.instance.ref("fridge_items").push().set({
+                    userRef("fridge_items").push().set({
                       "name": productName,
                       "fullness": "🌕 Full",
                       "expiration": scanDate,
@@ -624,7 +624,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
             ),
             ElevatedButton(
               onPressed: () async {
-                await FirebaseDatabase.instance.ref("fridge_items").push().set({
+                await userRef("fridge_items").push().set({
                   "name": productName,
                   "fullness": fullness,
                   "expiration": expirationDate,
