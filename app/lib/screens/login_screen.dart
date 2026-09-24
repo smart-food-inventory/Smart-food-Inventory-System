@@ -46,6 +46,7 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     try {
       await action();
+      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     } on FirebaseAuthException catch (e) {
       if (mounted) setState(() => _error = messageForAuthCode(e.code));
     } catch (_) {
@@ -74,7 +75,6 @@ class _LoginScreenState extends State<LoginScreen> {
         await _auth.signInWithEmail(email, password);
       }
     });
-    // On success the auth stream swaps the screen out; nothing to do here.
   }
 
   Future<void> _submitGoogle() => _runGuarded(_auth.signInWithGoogle);
