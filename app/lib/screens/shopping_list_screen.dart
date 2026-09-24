@@ -1,5 +1,6 @@
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import '../services/user_db.dart';
 
 class ShoppingListScreen extends StatefulWidget {
   const ShoppingListScreen({super.key});
@@ -15,8 +16,8 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final fridgeRef = FirebaseDatabase.instance.ref("fridge_items");
-    final cartRef = FirebaseDatabase.instance.ref("shopping_cart");
+    final fridgeRef = userRef("fridge_items");
+    final cartRef = userRef("shopping_cart");
 
     return Scaffold(
       appBar: AppBar(title: const Text("🛒 Shopping List")),
