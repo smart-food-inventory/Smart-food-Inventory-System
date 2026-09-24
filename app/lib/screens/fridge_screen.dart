@@ -1,6 +1,8 @@
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
+import '../widgets/sign_out_button.dart';
+
 class FridgeScreen extends StatelessWidget {
   const FridgeScreen({super.key});
 
@@ -116,7 +118,10 @@ if (!validFullness.contains(selectedFullness)) {
     final ref = FirebaseDatabase.instance.ref("fridge_items");
 
     return Scaffold(
-      appBar: AppBar(title: const Text("Your Fridge")),
+      appBar: AppBar(
+        title: const Text("Your Fridge"),
+        actions: const [SignOutButton()],
+      ),
       body: StreamBuilder(
         stream: ref.onValue,
         builder: (context, snapshot) {
