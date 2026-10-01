@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'screens/home_shell.dart';
 import 'screens/welcome_screen.dart';
 import 'services/auth_service.dart';
+import 'theme/freshtrack.dart';
 
 class SmartFridgeApp extends StatelessWidget {
   const SmartFridgeApp({super.key, this.authService});
@@ -14,10 +15,7 @@ class SmartFridgeApp extends StatelessWidget {
     return MaterialApp(
       debugShowCheckedModeBanner: false,
       title: 'Smart Fridge',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.green),
-        useMaterial3: true,
-      ),
+      theme: freshTrackTheme(),
       home: AuthGate(authService: authService),
     );
   }
@@ -47,7 +45,7 @@ class _AuthGateState extends State<AuthGate> {
       builder: (context, snapshot) {
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
-            backgroundColor: Color(0xFFF3F5FB),
+            backgroundColor: Ft.scaffold,
             body: Center(child: CircularProgressIndicator()),
           );
         }
