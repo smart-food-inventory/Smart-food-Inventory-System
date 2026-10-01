@@ -1,659 +1,1010 @@
-import 'dart:convert';
+import 'dart:async';
 
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
-import '../services/user_db.dart';
 
+import '../services/label_reader.dart';
+import '../services/product_lookup.dart';
+import '../services/user_db.dart';
+import '../theme/freshtrack.dart';
+import '../utils/item_validation.dart';
+import '../widgets/freshtrack_chrome.dart';
+import 'scan_screen.dart';
+
+typedef SaveItem = Future<void> Function(Map<String, Object?> item);
+typedef ScanBarcode = Future<String?> Function(BuildContext context);
+typedef LookupProduct = Future<ProductInfo?> Function(String barcode);
+typedef ReadLabel = Future<LabelReadResult> Function();
+
+/// How the item is being added. The stored `type` values are unchanged
+/// from before the redesign.
+enum AddMode {
+  barcode('Barcode', Icons.qr_code_scanner, 'barcode'),
+  produce('Produce', Icons.eco_outlined, 'produce'),
+  leftovers('Leftovers', Icons.lunch_dining_outlined, 'leftovers');
+
+  const AddMode(this.label, this.icon, this.type);
+  final String label;
+  final IconData icon;
+  final String type;
+}
+
+const _fullnessOptions = ['🌕 Full', '🌔 3/4', '🌓 1/2', '🌒 1/4', '🌑 Empty'];
+
+const _produce = [
+  'Apples',
+  'Bananas',
+  'Oranges',
+  'Lettuce',
+  'Tomatoes',
+  'Spinach',
+  'Avocados',
+  'Carrots',
+  'Strawberries',
+  'Broccoli',
+  'Onions',
+  'Grapes',
+];
+
+/// Add-Item-Screen, built to the "Scan & Add Items" hi-fi mockup.
+///
+/// Every outside dependency (database, camera, product lookup, label OCR)
+/// can be swapped out, so the form's behaviour is covered by widget tests.
 class AddItemScreen extends StatefulWidget {
-  const AddItemScreen({super.key});
+  const AddItemScreen({
+    super.key,
+    this.onSave,
+    this.scanBarcode,
+    this.lookup,
+    this.readLabel,
+    this.now,
+    this.listenForDeviceScans = true,
+  });
+
+  final SaveItem? onSave;
+  final ScanBarcode? scanBarcode;
+  final LookupProduct? lookup;
+  final ReadLabel? readLabel;
+
+  /// Fixed "today" for tests.
+  final DateTime? now;
+
+  /// Pick up items the ESP32 scanned (saved with expiration "PENDING") and
+  /// finish them here, as the old screen did. Tests turn this off.
+  final bool listenForDeviceScans;
 
   @override
   State<AddItemScreen> createState() => _AddItemScreenState();
 }
 
 class _AddItemScreenState extends State<AddItemScreen> {
-  int step = 0;
-  String itemType = ""; // "barcode", "produce", "leftovers"
-  String productName = "";
-  String fullness = "🌕 Full";
-  String expirationDate = "";
-  String barcodeScanned = "";
-  bool isOCRLoading = false;
-  String ocrError = "";
-  
-  final TextEditingController searchController = TextEditingController();
-  final TextEditingController barcodeController = TextEditingController();
-  final TextEditingController manualDateController = TextEditingController();
-  
-  List<String> produceList = [
-    "Apple", "Banana", "Orange", "Milk", "Yogurt", "Cheese", 
-    "Lettuce", "Tomato", "Chicken", "Beef", "Bread", "Eggs"
-  ];
+  AddMode _mode = AddMode.barcode;
+
+  final _name = TextEditingController();
+  final _barcodeField = TextEditingController();
+  String _barcode = '';
+  ProductInfo? _product;
+  bool _lookingUp = false;
+  bool _barcodeUnknown = false;
+
+  DateTime? _expiration;
+  String _fullness = _fullnessOptions.first;
+
+  bool _readingLabel = false;
+  String? _labelMessage;
+  String? _error;
+  bool _saving = false;
+
+  final List<String> _session = [];
+  StreamSubscription<DatabaseEvent>? _deviceScans;
+
+  DateTime get _today => widget.now ?? DateTime.now();
 
   @override
   void initState() {
     super.initState();
-    // Listen for barcode scans from ESP32
-    _listenForBarcodes();
+    if (widget.listenForDeviceScans) _listenForDeviceScans();
   }
 
-  void _listenForBarcodes() {
-    // Monitor Firebase for new items added by ESP32
-    userRef("fridge_items").onChildAdded.listen((event) {
-      final item = Map<String, dynamic>.from(event.snapshot.value as Map);
-      
-      // If it was just added with "PENDING" expiration, show popup
-      if (item["expiration"] == "PENDING" && item["source"] == "scan") {
-        // Remove the temporary item
-        userRef("fridge_items/${event.snapshot.key}").remove();
-        
-        // Show popup to set expiration
-        _showBarcodeExpirationPopup(item["name"] ?? "Unknown", item["barcode"] ?? "");
+  @override
+  void dispose() {
+    _deviceScans?.cancel();
+    _name.dispose();
+    _barcodeField.dispose();
+    super.dispose();
+  }
+
+  /// The ESP32 writes a scanned product with expiration "PENDING". Remove
+  /// the placeholder and load it into the form so the user can set the date.
+  void _listenForDeviceScans() {
+    try {
+      final ref = userRef('fridge_items');
+      _deviceScans = ref.onChildAdded.listen((event) {
+        final value = event.snapshot.value;
+        if (value is! Map) return;
+        if (value['expiration'] != 'PENDING' || value['source'] != 'scan') {
+          return;
+        }
+        ref.child(event.snapshot.key!).remove();
+        if (!mounted) return;
+        final name = (value['name'] ?? '').toString();
+        final barcode = (value['barcode'] ?? '').toString();
+        setState(() {
+          _mode = AddMode.barcode;
+          _barcode = barcode;
+          _barcodeField.text = barcode;
+          _product = name.isEmpty ? null : ProductInfo(name: name);
+          _barcodeUnknown = name.isEmpty;
+          _name.text = name;
+          _expiration = null;
+          _labelMessage = 'Scanned on the fridge device. Set the date to save.';
+        });
+      });
+    } on StateError {
+      // Not signed in; nothing to listen to.
+    }
+  }
+
+  void _switchMode(AddMode mode) {
+    if (mode == _mode) return;
+    setState(() {
+      _mode = mode;
+      _error = null;
+      _labelMessage = null;
+      if (mode != AddMode.barcode) {
+        _name.clear();
+        _barcode = '';
+        _barcodeField.clear();
+        _product = null;
+        _barcodeUnknown = false;
       }
     });
   }
 
-  void _showBarcodeExpirationPopup(String productName, String barcode) {
-    String scanDate = "";
-    bool isScanning = false;
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return AlertDialog(
-              title: const Text("Set Expiration Date"),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      productName,
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 20),
-                    
-                    // OCR Scan Button
-                    ElevatedButton.icon(
-                      icon: isScanning
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.camera_alt),
-                      onPressed: isScanning
-                          ? null
-                          : () async {
-                              setDialogState(() => isScanning = true);
-                              await _scanExpirationFromCamera();
-                              setDialogState(() {
-                                isScanning = false;
-                                if (expirationDate.isNotEmpty) {
-                                  scanDate = expirationDate;
-                                }
-                              });
-                            },
-                      label: Text(isScanning ? "Scanning..." : "📷 Scan Label"),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.blue,
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-                      ),
-                    ),
-                    
-                    const SizedBox(height: 15),
-                    
-                    // Manual Entry option
-                    const Text("Or enter manually:", style: TextStyle(fontSize: 12)),
-                    const SizedBox(height: 10),
-                    TextField(
-                      controller: manualDateController,
-                      readOnly: true,
-                      decoration: InputDecoration(
-                        labelText: "Expiration Date",
-                        hintText: "YYYY-MM-DD",
-                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                        prefixIcon: const Icon(Icons.calendar_today),
-                      ),
-                      onTap: () async {
-                        final picked = await showDatePicker(
-                          context: context,
-                          initialDate: DateTime.now(),
-                          firstDate: DateTime.now(),
-                          lastDate: DateTime(2100),
-                        );
-                        if (picked != null) {
-                          final formattedDate = picked.toIso8601String().split("T")[0];
-                          setDialogState(() {
-                            scanDate = formattedDate;
-                            manualDateController.text = formattedDate;
-                          });
-                        }
-                      },
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () {
-                    // Discard
-                    Navigator.pop(context);
-                    manualDateController.clear();
-                    scanDate = "";
-                  },
-                  child: const Text("Cancel"),
-                ),
-                ElevatedButton(
-                  onPressed: scanDate.isEmpty ? null : () {
-                    // Saving to Firebase
-                    userRef("fridge_items").push().set({
-                      "name": productName,
-                      "fullness": "🌕 Full",
-                      "expiration": scanDate,
-                      "barcode": barcode,
-                      "type": "barcode",
-                    });
-                    
-                    Navigator.pop(context);
-                    manualDateController.clear();
-                    
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text("✅ Item added!"), duration: Duration(seconds: 1)),
-                    );
-                  },
-                  child: const Text("Save"),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
+  static Future<String?> _openScanner(BuildContext context) {
+    return Navigator.of(context)
+        .push<String>(MaterialPageRoute(builder: (_) => const ScanScreen()));
   }
 
-  Future<void> _scanExpirationFromCamera() async {
-    try {
-      final response = await http.post(
-        Uri.parse('http://172.20.10.2:5000/ocr'),
-        headers: {'Content-Type': 'application/json'},
-      ).timeout(const Duration(seconds: 30));
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        
-        if (data['success']) {
-          setState(() {
-            expirationDate = data['date'] ?? "";
-            manualDateController.text = expirationDate;
-          });
-        } else {
-          ocrError = data['message'] ?? "OCR failed";
-        }
-      }
-    } catch (e) {
-      ocrError = "Connection error";
-    }
+  static Future<void> _saveToFirebase(Map<String, Object?> item) {
+    return userRef('fridge_items').push().set(item);
   }
 
-  Future<void> fetchProductFromBarcode(String barcode) async {
-    try {
-      final response = await http.get(
-        Uri.parse('https://world.openfoodfacts.org/api/v0/product/$barcode.json'),
-      ).timeout(const Duration(seconds: 5));
+  Future<void> _scan() async {
+    final ScanBarcode scan = widget.scanBarcode ?? _openScanner;
+    final code = await scan(context);
+    if (code == null || !mounted) return;
+    _barcodeField.text = code;
+    await _lookUp(code);
+  }
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        String name = data['product']?['product_name'] ?? "Unknown Product";
-        setState(() {
-          productName = name;
-          barcodeScanned = barcode;
-        });
-        await Future.delayed(const Duration(milliseconds: 500));
-        if (mounted) {
-          _scanExpirationFromCamera();
-        }
+  Future<void> _lookUp(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    setState(() {
+      _barcode = trimmed;
+      _lookingUp = true;
+      _barcodeUnknown = false;
+      _product = null;
+      _error = null;
+    });
+    final LookupProduct lookup = widget.lookup ?? lookupProduct;
+    final product = await lookup(trimmed);
+    if (!mounted) return;
+    setState(() {
+      _lookingUp = false;
+      _product = product;
+      _barcodeUnknown = product == null;
+      _name.text = product?.name ?? '';
+    });
+  }
+
+  Future<void> _readLabel() async {
+    setState(() {
+      _readingLabel = true;
+      _labelMessage = null;
+    });
+    final ReadLabel read = widget.readLabel ?? readExpirationFromLabel;
+    final result = await read();
+    if (!mounted) return;
+    setState(() {
+      _readingLabel = false;
+      if (result.date != null) {
+        _expiration = result.date;
+        _error = null;
       } else {
-        setState(() {
-          productName = "Product (Barcode: $barcode)";
-          barcodeScanned = barcode;
-        });
-        await Future.delayed(const Duration(milliseconds: 500));
-        if (mounted) {
-          _scanExpirationFromCamera();
-        }
+        _labelMessage = result.message;
       }
-    } catch (e) {
+    });
+  }
+
+  Future<void> _pickDate() async {
+    final today = _today;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _expiration ?? today,
+      firstDate: DateTime(today.year, today.month, today.day),
+      lastDate: DateTime(2100),
+      helpText: 'Expiration date',
+    );
+    if (picked != null && mounted) {
       setState(() {
-        productName = "Product (Barcode: $barcode)";
-        barcodeScanned = barcode;
+        _expiration = picked;
+        _error = null;
       });
-      await Future.delayed(const Duration(milliseconds: 500));
-      if (mounted) {
-        _scanExpirationFromCamera();
-      }
     }
+  }
+
+  /// Validates and saves. Returns the saved name, or null if it did not save.
+  Future<String?> _save() async {
+    final error = validateNewItem(
+      name: _name.text,
+      expiration: _expiration,
+      now: _today,
+    );
+    if (error != null) {
+      setState(() => _error = error);
+      return null;
+    }
+
+    final name = _name.text.trim();
+    final item = <String, Object?>{
+      'name': name,
+      'fullness': _fullness,
+      'expiration': isoDate(_expiration!),
+      'type': _mode.type,
+      'barcode': _mode == AddMode.barcode ? _barcode : '',
+    };
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      final SaveItem save = widget.onSave ?? _saveToFirebase;
+      await save(item);
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _saving = false;
+          _error = 'Could not save. Check your connection and try again';
+        });
+      }
+      return null;
+    }
+    if (mounted) setState(() => _saving = false);
+    return name;
+  }
+
+  Future<void> _saveAndClose() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    final name = await _save();
+    if (name == null) return;
+    messenger.showSnackBar(
+      SnackBar(content: Text('$name added to your fridge')),
+    );
+    if (navigator.canPop()) navigator.pop(true);
+  }
+
+  Future<void> _saveAndNext() async {
+    final name = await _save();
+    if (name == null || !mounted) return;
+    setState(() {
+      _session.insert(0, name);
+      _name.clear();
+      _barcodeField.clear();
+      _barcode = '';
+      _product = null;
+      _barcodeUnknown = false;
+      _expiration = null;
+      _fullness = _fullnessOptions.first;
+      _labelMessage = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final canPop = Navigator.of(context).canPop();
+
     return Scaffold(
-      appBar: AppBar(title: const Text("➕ Add Item")),
-      body: Padding(
-        padding: const EdgeInsets.all(20),
-        child: buildStep(),
-      ),
-    );
-  }
-
-  Widget buildStep() {
-    switch (step) {
-      case 0: return selectTypeStep();
-      case 1: return selectItemStep();
-      case 2: return selectFullnessStep();
-      case 3: return selectExpirationStep();
-      case 4: return confirmStep();
-      default: return const Text("Error");
-    }
-  }
-
-  // STEP 0: Select Type
-  Widget selectTypeStep() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        const Text("How do you want to add an item?", 
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 40),
-        
-        SizedBox(
-          width: double.infinity,
-          height: 100,
-          child: ElevatedButton(
-            onPressed: () {
-              setState(() {
-                itemType = "barcode";
-                step = 1;
-              });
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.blue.shade100,
-            ),
-            child: const Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.barcode_reader, size: 40, color: Colors.blue),
-                SizedBox(height: 10),
-                Text("Scan Barcode", style: TextStyle(fontSize: 16, color: Colors.blue)),
-              ],
-            ),
-          ),
-        ),
-        
-        const SizedBox(height: 20),
-        
-        SizedBox(
-          width: double.infinity,
-          height: 100,
-          child: ElevatedButton(
-            onPressed: () {
-              setState(() {
-                itemType = "produce";
-                step = 1;
-              });
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.green.shade100,
-            ),
-            child: const Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.local_dining, size: 40, color: Colors.green),
-                SizedBox(height: 10),
-                Text("Search Produce", style: TextStyle(fontSize: 16, color: Colors.green)),
-              ],
-            ),
-          ),
-        ),
-        
-        const SizedBox(height: 20),
-        
-        SizedBox(
-          width: double.infinity,
-          height: 100,
-          child: ElevatedButton(
-            onPressed: () {
-              setState(() {
-                itemType = "leftovers";
-                step = 1;
-              });
-            },
-            style: ElevatedButton.styleFrom(
-              backgroundColor: Colors.orange.shade100,
-            ),
-            child: const Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.restaurant, size: 40, color: Colors.orange),
-                SizedBox(height: 10),
-                Text("Leftovers", style: TextStyle(fontSize: 16, color: Colors.orange)),
-              ],
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
-  // STEP 1: Select Item based on type(Option)
-  Widget selectItemStep() {
-    if (itemType == "barcode") {
-      return Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Text("Scan Barcode", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 20),
-          TextField(
-            controller: barcodeController,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: "Enter or scan barcode",
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-              hintText: "e.g., 5901234123457",
-            ),
-            onSubmitted: (value) {
-              if (value.isNotEmpty) {
-                fetchProductFromBarcode(value.trim());
-                setState(() => step = 3);
-              }
-            },
-          ),
-          const SizedBox(height: 20),
-          ElevatedButton.icon(
-            icon: const Icon(Icons.check),
-            label: const Text("Confirm Barcode"),
-            onPressed: () {
-              if (barcodeController.text.isNotEmpty) {
-                fetchProductFromBarcode(barcodeController.text.trim());
-                setState(() => step = 3);
-              }
-            },
-          ),
-        ],
-      );
-    } else if (itemType == "produce") {
-      List<String> filtered = produceList
-          .where((p) => p.toLowerCase().contains(searchController.text.toLowerCase()))
-          .toList();
-
-      return Column(
-        children: [
-          TextField(
-            controller: searchController,
-            decoration: InputDecoration(
-              hintText: "Search vegetables, fruits...",
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-              prefixIcon: const Icon(Icons.search),
-            ),
-            onChanged: (value) {
-              setState(() {});
-            },
-          ),
-          const SizedBox(height: 20),
-          Expanded(
-            child: ListView.builder(
-              itemCount: filtered.length,
-              itemBuilder: (context, index) {
-                return ListTile(
-                  leading: const Icon(Icons.local_dining),
-                  title: Text(filtered[index]),
-                  onTap: () {
-                    setState(() {
-                      productName = filtered[index];
-                      step = 2;
-                    });
-                  },
-                );
-              },
-            ),
-          ),
-        ],
-      );
-    } else {
-      // Leftovers
-      return Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          const Text("What are the leftovers?", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 20),
-          TextField(
-            onChanged: (value) {
-              productName = value;
-            },
-            decoration: InputDecoration(
-              hintText: "e.g., Pizza, Rice, Pasta...",
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-            ),
-          ),
-          const SizedBox(height: 20),
-          ElevatedButton(
-            onPressed: productName.isNotEmpty ? () => setState(() => step = 2) : null,
-            child: const Text("Next"),
-          ),
-        ],
-      );
-    }
-  }
-
-  // ***** STEP 2: Selecting Fullness
-  Widget selectFullnessStep() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Text("$productName", style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 20),
-        const Text("How full is this?", style: TextStyle(fontSize: 16)),
-        const SizedBox(height: 30),
-        Wrap(
-          spacing: 15,
-          runSpacing: 15,
+      backgroundColor: Ft.scaffold,
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
           children: [
-            fullnessBtn("🌕 Full"),
-            fullnessBtn("🌔 3/4"),
-            fullnessBtn("🌓 1/2"),
-            fullnessBtn("🌒 1/4"),
-            fullnessBtn("🌑 Empty"),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget fullnessBtn(String v) => ElevatedButton(
-    onPressed: () {
-      setState(() {
-        fullness = v;
-        step = 3;
-      });
-    },
-    style: ElevatedButton.styleFrom(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-    ),
-    child: Text(v, style: const TextStyle(fontSize: 16)),
-  );
-
-  // STEP 3: Select Expiration
-  Widget selectExpirationStep() {
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text("$productName", style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 20),
-          const Text("When does it expire?", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 20),
-          
-          // OCR Scanner Button
-          if (itemType == "barcode" || itemType == "leftovers")
-            ElevatedButton.icon(
-              icon: isOCRLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.camera_alt),
-              onPressed: isOCRLoading ? null : () async {
-                setState(() {
-                  isOCRLoading = true;
-                  ocrError = "";
-                });
-                await _scanExpirationFromCamera();
-                setState(() => isOCRLoading = false);
-              },
-              label: Text(isOCRLoading ? "Scanning..." : "📷 Scan Date from Label"),
-              style: ElevatedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 15),
-                backgroundColor: Colors.blue,
-              ),
-            ),
-          
-          if (itemType == "barcode" || itemType == "leftovers")
-            const SizedBox(height: 15),
-          
-          // Error Message
-          if (ocrError.isNotEmpty)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.orange.shade100,
-                border: Border.all(color: Colors.orange),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(ocrError, style: TextStyle(color: Colors.orange.shade900)),
-            ),
-          
-          const SizedBox(height: 20),
-          const Divider(),
-          const SizedBox(height: 20),
-          
-          // Manual Date Entry
-          const Text("Or enter date manually:", style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 15),
-          TextField(
-            controller: manualDateController,
-            readOnly: true,
-            decoration: InputDecoration(
-              labelText: "Expiration Date",
-              hintText: "YYYY-MM-DD",
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-              prefixIcon: const Icon(Icons.calendar_today),
-            ),
-            onTap: () async {
-              final picked = await showDatePicker(
-                context: context,
-                initialDate: DateTime.now(),
-                firstDate: DateTime.now(),
-                lastDate: DateTime(2100),
-              );
-              if (picked != null) {
-                final formattedDate = picked.toIso8601String().split("T")[0];
-                setState(() {
-                  expirationDate = formattedDate;
-                  manualDateController.text = formattedDate;
-                });
-              }
-            },
-          ),
-          
-          const SizedBox(height: 30),
-          ElevatedButton(
-            onPressed: expirationDate.isEmpty ? null : () => setState(() => step = 4),
-            child: const Text("Next"),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ***** STEP 4: Confirm *******
-  Widget confirmStep() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            Row(
               children: [
-                Row(
-                  children: [
-                    const Text("Item: ", style: TextStyle(fontWeight: FontWeight.bold)),
-                    Expanded(child: Text(productName)),
-                  ],
+                if (canPop)
+                  IconButton(
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    icon: const Icon(Icons.arrow_back, color: Ft.ink),
+                  ),
+                const FreshTrackLogo(size: 28),
+                const SizedBox(width: 8),
+                const Text(
+                  'Scan Add',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: Ft.ink,
+                  ),
                 ),
-                const SizedBox(height: 10),
-                if (itemType != "barcode")
+                const Spacer(),
+                const FreshTrackAvatar(),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                boxShadow: Ft.cardShadow,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Row(
                     children: [
-                      const Text("Fullness: ", style: TextStyle(fontWeight: FontWeight.bold)),
-                      Text(fullness),
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('QUICK INGEST', style: Ft.eyebrow),
+                            SizedBox(height: 2),
+                            Text('Add to Fridge', style: Ft.heading),
+                          ],
+                        ),
+                      ),
+                      if (canPop)
+                        IconButton(
+                          key: const Key('add_item_close'),
+                          tooltip: 'Close',
+                          style: IconButton.styleFrom(
+                            backgroundColor: Ft.field,
+                          ),
+                          onPressed: () => Navigator.of(context).maybePop(),
+                          icon: const Icon(Icons.close, size: 20),
+                        ),
                     ],
                   ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    const Text("Expires: ", style: TextStyle(fontWeight: FontWeight.bold)),
-                    Text(expirationDate),
+                  const SizedBox(height: 14),
+                  _ModeTabs(selected: _mode, onSelected: _switchMode),
+                  const SizedBox(height: 14),
+                  ..._buildModeSection(),
+                  const SizedBox(height: 16),
+                  const Text('How full is it?', style: Ft.label),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final option in _fullnessOptions)
+                        ChoiceChip(
+                          label: Text(option),
+                          selected: option == _fullness,
+                          onSelected: (_) => setState(() => _fullness = option),
+                          showCheckmark: false,
+                          selectedColor: Ft.greenSoft,
+                          backgroundColor: Ft.field,
+                          side: BorderSide.none,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  _buildDateField(),
+                  if (_labelMessage != null) ...[
+                    const SizedBox(height: 10),
+                    _Notice(
+                      key: const Key('add_item_notice'),
+                      text: _labelMessage!,
+                      color: Ft.warn,
+                      background: Ft.warnSoft,
+                    ),
                   ],
+                  if (_error != null) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.error_outline,
+                          size: 16,
+                          color: Ft.danger,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _error!,
+                            key: const Key('add_item_error'),
+                            style: const TextStyle(
+                              color: Ft.danger,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 52,
+              child: ElevatedButton.icon(
+                key: const Key('add_item_save'),
+                onPressed: _saving ? null : _saveAndClose,
+                icon: _saving
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Icon(Icons.check_circle_outline),
+                label: const Text(
+                  'Save',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
-              ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 48,
+              child: OutlinedButton.icon(
+                key: const Key('add_item_save_next'),
+                onPressed: _saving ? null : _saveAndNext,
+                style: OutlinedButton.styleFrom(
+                  backgroundColor: Ft.blueSoft,
+                  foregroundColor: Ft.ink,
+                  side: BorderSide.none,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Ft.radiusSmall),
+                  ),
+                ),
+                icon: const Icon(Icons.add_circle_outline),
+                label: const Text(
+                  'Save & Add Another',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+            if (_session.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              Text(
+                'ADDED THIS SESSION (${_session.length})',
+                style: Ft.eyebrow.copyWith(color: Ft.muted),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final name in _session)
+                    Chip(
+                      avatar: const Icon(
+                        Icons.check_circle,
+                        size: 16,
+                        color: Ft.green,
+                      ),
+                      label: Text(name),
+                      backgroundColor: Colors.white,
+                      side: const BorderSide(color: Ft.borderSoft),
+                    ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _buildModeSection() {
+    switch (_mode) {
+      case AddMode.barcode:
+        return [
+          _CameraCard(onTap: _scan),
+          const SizedBox(height: 12),
+          TextField(
+            key: const Key('add_item_barcode'),
+            controller: _barcodeField,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.search,
+            onSubmitted: _lookUp,
+            decoration: Ft.input(
+              hint: 'Or type the barcode number',
+              icon: Icons.pin_outlined,
+              suffix: IconButton(
+                tooltip: 'Look up',
+                onPressed: () => _lookUp(_barcodeField.text),
+                icon: const Icon(Icons.arrow_forward),
+              ),
+            ),
+          ),
+          if (_lookingUp) ...[
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(minHeight: 3),
+          ],
+          if (_product != null) ...[
+            const SizedBox(height: 12),
+            _ProductCard(barcode: _barcode, product: _product!),
+          ],
+          if (_barcodeUnknown) ...[
+            const SizedBox(height: 12),
+            const _Notice(
+              key: Key('add_item_barcode_unknown'),
+              text: kBarcodeNotRecognized,
+              color: Ft.warn,
+              background: Ft.warnSoft,
+            ),
+          ],
+          if (_barcode.isNotEmpty && !_lookingUp) ...[
+            const SizedBox(height: 12),
+            _nameField('Item name'),
+          ],
+        ];
+      case AddMode.produce:
+        return [
+          _nameField('Search fruits and vegetables'),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final p in _produce.where(
+                (p) =>
+                    _name.text.isEmpty ||
+                    p.toLowerCase().contains(_name.text.toLowerCase()),
+              ))
+                ActionChip(
+                  label: Text(p),
+                  onPressed: () => setState(() {
+                    _name.text = p;
+                    _error = null;
+                  }),
+                  backgroundColor: p == _name.text ? Ft.greenSoft : Ft.field,
+                  side: BorderSide.none,
+                ),
+            ],
+          ),
+        ];
+      case AddMode.leftovers:
+        return [_nameField('e.g. Pizza, Rice, Pasta')];
+    }
+  }
+
+  Widget _nameField(String hint) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Item name', style: Ft.label),
+        const SizedBox(height: 6),
+        TextField(
+          key: const Key('add_item_name'),
+          controller: _name,
+          textCapitalization: TextCapitalization.sentences,
+          onChanged: (_) => setState(() => _error = null),
+          decoration: Ft.input(hint: hint, icon: Icons.edit_outlined),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDateField() {
+    final canReadLabel = _mode != AddMode.produce;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Expiration Date',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Ft.label,
+              ),
+            ),
+            if (canReadLabel)
+              TextButton.icon(
+                key: const Key('add_item_read_label'),
+                onPressed: _readingLabel ? null : _readLabel,
+                style: TextButton.styleFrom(
+                  foregroundColor: Ft.greenDark,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  minimumSize: const Size(0, 30),
+                ),
+                icon: _readingLabel
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.document_scanner_outlined, size: 16),
+                label: Text(
+                  _readingLabel ? 'Reading...' : 'Read from label',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        InkWell(
+          key: const Key('add_item_date'),
+          onTap: _pickDate,
+          borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          child: InputDecorator(
+            decoration: Ft.input(icon: Icons.calendar_today_outlined),
+            child: Text(
+              _expiration == null ? 'Select a date' : displayDate(_expiration!),
+              style: TextStyle(
+                fontSize: 15,
+                color: _expiration == null ? Ft.mutedLight : Ft.ink,
+                fontWeight: _expiration == null
+                    ? FontWeight.w400
+                    : FontWeight.w600,
+              ),
             ),
           ),
         ),
-        const SizedBox(height: 40),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-          children: [
-            ElevatedButton(
-              onPressed: () => setState(() => step = 0),
-              child: const Text("Cancel"),
-            ),
-            ElevatedButton(
-              onPressed: () async {
-                await userRef("fridge_items").push().set({
-                  "name": productName,
-                  "fullness": fullness,
-                  "expiration": expirationDate,
-                  "type": itemType,
-                  "barcode": barcodeScanned,
-                });
-                
-                setState(() {
-                  step = 0;
-                  itemType = "";
-                  productName = "";
-                  fullness = "🌕 Full";
-                  expirationDate = "";
-                  barcodeScanned = "";
-                  ocrError = "";
-                  barcodeController.clear();
-                  searchController.clear();
-                  manualDateController.clear();
-                });
-                
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text("✅ Item added!"), duration: Duration(seconds: 2)),
-                );
-              },
-              child: const Text("Save Item"),
-            ),
-          ],
-        ),
       ],
+    );
+  }
+}
+
+class _ModeTabs extends StatelessWidget {
+  const _ModeTabs({required this.selected, required this.onSelected});
+
+  final AddMode selected;
+  final ValueChanged<AddMode> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(
+        color: Ft.field,
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+      ),
+      child: Row(
+        children: [
+          for (final mode in AddMode.values)
+            Expanded(
+              child: GestureDetector(
+                key: Key('add_mode_${mode.name}'),
+                onTap: () => onSelected(mode),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  decoration: BoxDecoration(
+                    color: mode == selected ? Colors.white : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: mode == selected ? Ft.cardShadow : null,
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        mode.icon,
+                        size: 15,
+                        color: mode == selected ? Ft.greenDark : Ft.muted,
+                      ),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          mode.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: mode == selected ? Ft.greenDark : Ft.muted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The dark camera panel from the mockup. Tapping it opens the full-screen
+/// scanner.
+class _CameraCard extends StatelessWidget {
+  const _CameraCard({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Open the camera to scan a barcode',
+      child: GestureDetector(
+        key: const Key('add_item_open_camera'),
+        onTap: onTap,
+        child: Container(
+          height: 170,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(Ft.radius),
+            gradient: const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: [Color(0xFF1F2A37), Color(0xFF334155)],
+            ),
+          ),
+          child: Stack(
+            children: [
+              const Positioned(
+                left: 10,
+                top: 10,
+                child: FtPill(
+                  text: 'Camera ready',
+                  icon: Icons.circle,
+                  background: Color(0x33000000),
+                  foreground: Color(0xFF6EE7B7),
+                ),
+              ),
+              Center(
+                child: SizedBox(
+                  width: 220,
+                  height: 100,
+                  child: CustomPaint(painter: _CornerPainter()),
+                ),
+              ),
+              const Center(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.qr_code_scanner, color: Colors.white, size: 34),
+                    SizedBox(height: 6),
+                    Text(
+                      'Tap to scan a barcode',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Positioned(
+                left: 12,
+                bottom: 10,
+                child: Text(
+                  'Align the barcode inside the box',
+                  style: TextStyle(color: Colors.white70, fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CornerPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = Ft.green
+      ..strokeWidth = 3
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round;
+    const len = 18.0;
+    final w = size.width;
+    final h = size.height;
+    final corners = [
+      const [Offset(0, len), Offset.zero, Offset(len, 0)],
+      [Offset(w - len, 0), Offset(w, 0), Offset(w, len)],
+      [Offset(0, h - len), Offset(0, h), Offset(len, h)],
+      [Offset(w - len, h), Offset(w, h), Offset(w, h - len)],
+    ];
+    for (final c in corners) {
+      final path = Path()
+        ..moveTo(c[0].dx, c[0].dy)
+        ..lineTo(c[1].dx, c[1].dy)
+        ..lineTo(c[2].dx, c[2].dy);
+      canvas.drawPath(path, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// What Open Food Facts returned for the scanned barcode: photo, name,
+/// brand and size, with the ingredients list a tap away.
+class _ProductCard extends StatefulWidget {
+  const _ProductCard({required this.barcode, required this.product});
+
+  final String barcode;
+  final ProductInfo product;
+
+  @override
+  State<_ProductCard> createState() => _ProductCardState();
+}
+
+class _ProductCardState extends State<_ProductCard> {
+  bool _showIngredients = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final product = widget.product;
+    final subtitle = [
+      if (product.brand.isNotEmpty) product.brand,
+      if (product.quantity.isNotEmpty) product.quantity,
+    ].join(' · ');
+
+    return Container(
+      key: const Key('add_item_product'),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Ft.scaffold,
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        border: Border.all(color: Ft.borderSoft),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _ProductPhoto(url: product.imageUrl),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FtPill(
+                      text: 'UPC ${widget.barcode}',
+                      background: Ft.blueSoft,
+                      foreground: Ft.inkSoft,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      product.name,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w800,
+                        color: Ft.ink,
+                      ),
+                    ),
+                    if (subtitle.isNotEmpty)
+                      Text(
+                        subtitle,
+                        style: const TextStyle(fontSize: 12, color: Ft.muted),
+                      ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.verified, color: Ft.green, size: 20),
+            ],
+          ),
+          if (product.ingredients.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            InkWell(
+              key: const Key('add_item_ingredients_toggle'),
+              onTap: () => setState(() => _showIngredients = !_showIngredients),
+              child: Row(
+                children: [
+                  Text(
+                    _showIngredients ? 'Hide ingredients' : 'Show ingredients',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: Ft.greenDark,
+                    ),
+                  ),
+                  Icon(
+                    _showIngredients ? Icons.expand_less : Icons.expand_more,
+                    size: 18,
+                    color: Ft.greenDark,
+                  ),
+                ],
+              ),
+            ),
+            if (_showIngredients) ...[
+              const SizedBox(height: 4),
+              Text(
+                product.ingredients,
+                key: const Key('add_item_ingredients'),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Ft.inkSoft,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ],
+          const SizedBox(height: 6),
+          const Text(
+            'Product data from Open Food Facts',
+            style: TextStyle(fontSize: 10, color: Ft.mutedLight),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Front-of-pack photo from Open Food Facts, with an icon standing in
+/// while it loads or when there is none.
+class _ProductPhoto extends StatelessWidget {
+  const _ProductPhoto({required this.url});
+
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    final placeholder = Container(
+      width: 56,
+      height: 56,
+      decoration: BoxDecoration(
+        color: Ft.greenSoft,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: const Icon(Icons.inventory_2_outlined, color: Ft.greenDark),
+    );
+    if (url.isEmpty) return placeholder;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Image.network(
+        url,
+        width: 56,
+        height: 56,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => placeholder,
+        loadingBuilder: (_, child, progress) =>
+            progress == null ? child : placeholder,
+      ),
+    );
+  }
+}
+
+class _Notice extends StatelessWidget {
+  const _Notice({
+    super.key,
+    required this.text,
+    required this.color,
+    required this.background,
+  });
+
+  final String text;
+  final Color color;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline, size: 16, color: color),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(text, style: TextStyle(color: color, fontSize: 13)),
+          ),
+        ],
+      ),
     );
   }
 }
