@@ -1,4 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- mobile_scanner: read product barcodes with the phone camera (#13). -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <application
         android:label="smart_fridge"
         android:name="${applicationName}"
