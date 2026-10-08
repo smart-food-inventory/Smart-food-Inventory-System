@@ -2,8 +2,17 @@
   "rules": {
     "users": {
       "$uid": {
-        ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".read": "auth != null && (auth.uid === $uid || root.child('devices').child(auth.uid).child('owner').val() === $uid)",
+        ".write": "auth != null && (auth.uid === $uid || root.child('devices').child(auth.uid).child('owner').val() === $uid)"
+      }
+    },
+    "devices": {
+      "$deviceId": {
+        ".read": "auth != null && (auth.uid === $deviceId || data.child('owner').val() === auth.uid)",
+        "owner": {
+          ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid && auth.uid !== $deviceId) || (data.val() === auth.uid && (!newData.exists() || newData.val() === auth.uid)) || (auth.uid === $deviceId && !newData.exists()))",
+          ".validate": "newData.isString()"
+        }
       }
     }
   }
