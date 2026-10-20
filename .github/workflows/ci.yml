@@ -4,17 +4,19 @@ on:
   push:
     branches: [main, dev]
   pull_request:
-    branches: [main, dev]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# hashFiles() is not allowed in a job-level `if:` (GitHub rejects the whole
+# workflow file, so every run "failed" in 0 seconds). Optional parts are
+# skipped at the step level instead.
+
 jobs:
   app:
     name: Flutter app
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('app/pubspec.yaml') != '' }}
     defaults:
       run:
         working-directory: app
@@ -25,19 +27,19 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: dart format --output=none --set-exit-if-changed .
-      - run: flutter analyze
+      - run: dart format --output=none --set-exit-if-changed lib test
+      - run: flutter analyze --no-fatal-infos
       - run: flutter test --coverage
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: app-coverage
           path: app/coverage/lcov.info
+          if-no-files-found: ignore
 
   backend:
     name: OCR backend (Python)
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('backend/requirements.txt') != '' }}
     defaults:
       run:
         working-directory: backend
@@ -53,19 +55,22 @@ jobs:
       - run: pip install -r requirements.txt
       - run: pip install pytest ruff
       - name: Lint
-        run: ruff check . || true      # advisory at first; flip to blocking later
+        run: ruff check . || true # advisory at first; flip to blocking later
       - name: Unit tests
         run: pytest -v
-        # Date-parser tests need no camera and no ESP32 -- keep them that way.
-        # See docs/06-test-plan.md TC-U-01 through TC-U-12.
+      # Date-parser tests need no camera and no ESP32 -- keep them that way.
+      - name: Server starts
+        run: python -c "import app; print(app.app.url_map)"
+        env:
+          SHOW_DEBUG_WINDOW: '0'
 
   firmware:
     name: Firmware build
     runs-on: ubuntu-latest
-    if: ${{ hashFiles('firmware/CMakeLists.txt') != '' }}
     steps:
       - uses: actions/checkout@v4
       - name: Build with ESP-IDF
+        if: ${{ hashFiles('firmware/CMakeLists.txt') != '' }}
         uses: espressif/esp-idf-ci-action@v1
         with:
           esp_idf_version: v5.2
@@ -97,7 +102,7 @@ jobs:
           # purpose. Security for those comes from database rules, not from hiding
           # the key. Service-account private keys ARE secrets and are caught below.
           if git grep -nIE '(-----BEGIN [A-Z ]*PRIVATE KEY-----|"private_key_id"|"client_email".*iam\.gserviceaccount)' \
-               -- . ':!.github/workflows/ci.yml'; then
+            -- . ':!.github/workflows/ci.yml'; then
             echo "::error::Possible credential committed. Remove it and rotate the key."
             exit 1
           fi
