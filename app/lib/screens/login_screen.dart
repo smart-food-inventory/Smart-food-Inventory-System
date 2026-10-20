@@ -31,6 +31,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _obscure = true;
   bool _registerMode = false;
   String? _error;
+  String? _info;
 
   @override
   void dispose() {
@@ -43,6 +44,7 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _info = null;
     });
     try {
       await action();
@@ -78,6 +80,46 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _submitGoogle() => _runGuarded(_auth.signInWithGoogle);
+  Future<void> _resetPassword() async {
+    final email = _emailController.text.trim();
+    if (email.isEmpty) {
+      setState(() {
+        _info = null;
+        _error = 'Enter your email above, then tap "Forgot password?"';
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+      _info = null;
+    });
+    try {
+      await _auth.sendPasswordReset(email);
+      if (mounted) {
+        setState(
+          () => _info =
+              'If $email has an account, a reset link is on its way. Check your inbox and spam folder.',
+        );
+      }
+    } on FirebaseAuthException catch (e) {
+      if (mounted) {
+        setState(
+          () => _error = e.code == 'invalid-email'
+              ? 'That email address is not valid'
+              : messageForAuthCode(e.code),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = 'Could not send the reset email. Please try again',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -101,15 +143,14 @@ class _LoginScreenState extends State<LoginScreen> {
                   const Icon(Icons.kitchen, size: 56, color: _green),
                   const SizedBox(height: 12),
                   Text(
-                    _registerMode
-                        ? 'Set up your household'
-                        : 'Welcome back',
+                    _registerMode ? 'Set up your household' : 'Welcome back',
                     textAlign: TextAlign.center,
                     style: const TextStyle(
-                        fontSize: 24,
-                        fontWeight: FontWeight.w800,
-                        color: _ink,
-                        letterSpacing: -0.5),
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
+                      color: _ink,
+                      letterSpacing: -0.5,
+                    ),
                   ),
                   const SizedBox(height: 6),
                   const Text(
@@ -133,29 +174,60 @@ class _LoginScreenState extends State<LoginScreen> {
                     enabled: !_busy,
                     obscureText: _obscure,
                     onSubmitted: (_) => _submitEmail(),
-                    decoration:
-                        _fieldDecoration('Password', Icons.lock_outline).copyWith(
-                      suffixIcon: IconButton(
-                        icon: Icon(_obscure
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined),
-                        onPressed: () => setState(() => _obscure = !_obscure),
+                    decoration: _fieldDecoration('Password', Icons.lock_outline)
+                        .copyWith(
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscure
+                                  ? Icons.visibility_outlined
+                                  : Icons.visibility_off_outlined,
+                            ),
+                            onPressed: () =>
+                                setState(() => _obscure = !_obscure),
+                          ),
+                        ),
+                  ),
+                  if (!_registerMode)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        key: const Key('forgot_password_button'),
+                        onPressed: _busy ? null : _resetPassword,
+                        child: const Text(
+                          'Forgot password?',
+                          style: TextStyle(
+                            color: _greenDark,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
+                  if (_info != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _info!,
+                      key: const Key('login_info_text'),
+                      style: const TextStyle(color: _greenDark, fontSize: 13),
+                    ),
+                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Row(
                       children: [
-                        const Icon(Icons.error_outline,
-                            size: 16, color: Colors.red),
+                        const Icon(
+                          Icons.error_outline,
+                          size: 16,
+                          color: Colors.red,
+                        ),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             _error!,
                             key: const Key('login_error_text'),
                             style: const TextStyle(
-                                color: Colors.red, fontSize: 13),
+                              color: Colors.red,
+                              fontSize: 13,
+                            ),
                           ),
                         ),
                       ],
@@ -172,18 +244,25 @@ class _LoginScreenState extends State<LoginScreen> {
                         foregroundColor: Colors.white,
                         elevation: 0,
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
                       ),
                       child: _busy
                           ? const SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
-                                  strokeWidth: 2, color: Colors.white),
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
                             )
-                          : Text(_registerMode ? 'Create account' : 'Log In',
+                          : Text(
+                              _registerMode ? 'Create account' : 'Log In',
                               style: const TextStyle(
-                                  fontSize: 16, fontWeight: FontWeight.w700)),
+                                fontSize: 16,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
                     ),
                   ),
                   const SizedBox(height: 18),
@@ -192,9 +271,10 @@ class _LoginScreenState extends State<LoginScreen> {
                       Expanded(child: Divider(color: _border)),
                       Padding(
                         padding: EdgeInsets.symmetric(horizontal: 12),
-                        child: Text('or',
-                            style:
-                                TextStyle(color: _inkSoft, fontSize: 12.5)),
+                        child: Text(
+                          'or',
+                          style: TextStyle(color: _inkSoft, fontSize: 12.5),
+                        ),
                       ),
                       Expanded(child: Divider(color: _border)),
                     ],
@@ -205,21 +285,28 @@ class _LoginScreenState extends State<LoginScreen> {
                     child: OutlinedButton.icon(
                       key: const Key('google_signin_button'),
                       onPressed: _busy ? null : _submitGoogle,
-                      icon: const Text('G',
-                          style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF4285F4))),
-                      label: const Text('Continue with Google',
-                          style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: _ink)),
+                      icon: const Text(
+                        'G',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: Color(0xFF4285F4),
+                        ),
+                      ),
+                      label: const Text(
+                        'Continue with Google',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: _ink,
+                        ),
+                      ),
                       style: OutlinedButton.styleFrom(
                         backgroundColor: Colors.white,
                         side: const BorderSide(color: _border),
                         shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14)),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
                       ),
                     ),
                   ),
@@ -228,15 +315,18 @@ class _LoginScreenState extends State<LoginScreen> {
                     onPressed: _busy
                         ? null
                         : () => setState(() {
-                              _registerMode = !_registerMode;
-                              _error = null;
-                            }),
+                            _registerMode = !_registerMode;
+                            _error = null;
+                            _info = null;
+                          }),
                     child: Text(
                       _registerMode
                           ? 'I already have an account'
                           : 'New here? Create an account',
                       style: const TextStyle(
-                          color: _greenDark, fontWeight: FontWeight.w600),
+                        color: _greenDark,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

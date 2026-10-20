@@ -29,6 +29,12 @@ class AuthService {
     );
   }
 
+  /// Sends Firebase's password-reset email. Firebase does not reveal whether
+  /// the address has an account, so the screen does not either.
+  Future<void> sendPasswordReset(String email) {
+    return _auth.sendPasswordResetEmail(email: email.trim());
+  }
+
   /// Google sign-in.
   ///
   /// google_sign_in 7.x dropped programmatic `authenticate()` on the web, so
