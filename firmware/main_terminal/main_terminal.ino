@@ -1,0 +1,1204 @@
+//Line 3,319, attempt ?? latest attempt
+
+//Change the HEARTBEAT if needed..super annoying, just need validation display is communicating
+
+//GPIO:
+//Barcode: 16 and 17
+//Arducam: GPIO pin 10
+//LED: pin 18
+//Crowpanel: 44 and 43 (yellow n white)
+
+//settings:
+//CDC on boot disabled
+//cpu freq 240 MHz
+//Flash mode QIO 80 MHz
+//Flash size 4MB
+//OPI PSRAM
+//HUGE APP
+//921600
+//Serial monitor baud rate 115600
+
+
+//RUN all python scripts:
+//---For OCR
+//---For Screenshots on crowpanel to run the website
+//---For climate control/calculations 
+
+
+// ======================================================
+// SMART FRIDGE MAIN TERMINAL
+// Camera + OCR endpoint
+// Barcode scanner
+// CrowPanel UART
+// Firebase inventory + BME688
+// ESP-NOW BME688 receiver
+// ======================================================
+
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <SPI.h>
+#include <Arducam_Mega.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <time.h>
+
+#include "secrets.h"   // WiFi + Firebase credentials (NOT committed - copy secrets.example.h)
+
+// ======================================================
+// WIFI
+// ======================================================
+
+const char* ssid = SECRET_WIFI_SSID;
+const char* password = SECRET_WIFI_PASSWORD;
+
+WiFiServer server(80);
+
+// ======================================================
+// FIREBASE
+// ======================================================
+
+String firebaseURL =
+String(SECRET_FB_DB_URL) + "/fridge_items.json";
+
+const char* FB_DB_URL =
+SECRET_FB_DB_URL;
+
+const char* FB_API_KEY =
+SECRET_FB_API_KEY;
+
+const char* FB_DEV_EMAIL =
+SECRET_FB_DEV_EMAIL;
+
+const char* FB_DEV_PASS =
+SECRET_FB_DEV_PASS;
+//"Firebase_DEVICE_PASSWORD";   NOT sure if it needs to change..this is to the EMAIL user created above
+
+#define RETENTION_SEC (5UL * 24UL * 3600UL)
+#define PEND_MAX 40
+
+WiFiClientSecure fbClient;
+HTTPClient fbHttp;
+
+String fbToken = "";
+unsigned long fbTokenTime = 0;
+bool fbClientReady = false;
+
+// ======================================================
+// TIME
+// ======================================================
+
+const char* ntpServer = "pool.ntp.org";
+const long gmtOffset_sec = -6 * 3600;
+const int daylightOffset_sec = 3600;
+
+// ======================================================
+// ESP-NOW BME688 DATA
+// ======================================================
+
+typedef struct {
+  float temperature;
+  float humidity;
+  float pressure;
+  float gasResistance;
+  uint32_t packetNumber;
+  uint32_t sensorUptimeSeconds;
+} SensorData;
+
+SensorData receivedSensorData;
+volatile bool newSensorData = false;
+
+// ======================================================
+// FIREBASE BME HISTORY STRUCTURES
+// ======================================================
+
+struct Rec {
+  uint32_t ts;
+  float t, tx, tn;
+  float h, hx;
+  float p, g;
+  uint8_t n;
+};
+
+Rec pend[PEND_MAX];
+int pendCount = 0;
+
+struct Agg {
+  uint32_t bucket;
+  int n;
+  double t, h, p, g;
+  float tx, tn, hx;
+};
+
+Agg agg = {
+  0, 0,
+  0, 0, 0, 0,
+  -1000, 1000, -1000
+};
+
+// ======================================================
+// FIREBASE AUTH
+// ======================================================
+
+String jsonStr(const String &s, const char *key) {
+  String k = String("\"") + key + "\"";
+  int i = s.indexOf(k);
+  if (i < 0) return "";
+
+  i = s.indexOf(':', i);
+  int a = s.indexOf('"', i + 1);
+  int b = s.indexOf('"', a + 1);
+
+  if (a < 0 || b < 0) return "";
+
+  return s.substring(a + 1, b);
+}
+
+bool fbSignIn() {
+  WiFiClientSecure c;
+  c.setInsecure();
+
+  HTTPClient h;
+
+  String url =
+    String("https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=")
+    + FB_API_KEY;
+
+  if (!h.begin(c, url))
+    return false;
+
+  h.addHeader("Content-Type", "application/json");
+
+  String body =
+    String("{\"email\":\"") +
+    FB_DEV_EMAIL +
+    "\",\"password\":\"" +
+    FB_DEV_PASS +
+    "\",\"returnSecureToken\":true}";
+
+  int code = h.POST(body);
+  String resp = h.getString();
+
+  h.end();
+
+  if (code != 200) {
+    Serial.printf("[FB] sign-in failed: HTTP %d\n", code);
+    Serial.println(resp);
+    return false;
+  }
+
+  String tok = jsonStr(resp, "idToken");
+
+  if (tok.length() < 100) {
+    Serial.println("[FB] sign-in: no token in reply");
+    return false;
+  }
+
+  fbToken = tok;
+  fbTokenTime = millis();
+
+  Serial.println("[FB] signed in");
+
+  return true;
+}
+
+bool fbEnsureToken() {
+  if (
+    fbToken.length() &&
+    millis() - fbTokenTime < 50UL * 60UL * 1000UL
+  ) {
+    return true;
+  }
+
+  static unsigned long lastTry = 0;
+
+  if (
+    lastTry &&
+    millis() - lastTry < 30000
+  ) {
+    return false;
+  }
+
+  lastTry = millis();
+
+  return fbSignIn();
+}
+
+// ======================================================
+// FIREBASE SEND
+// ======================================================
+
+int fbSend(
+  const char *method,
+  const String &path,
+  const String &body
+) {
+  if (!fbEnsureToken())
+    return -1;
+
+  if (!fbClientReady) {
+    fbClient.setInsecure();
+    fbClientReady = true;
+  }
+
+  String url =
+    String(FB_DB_URL) +
+    path +
+    ".json?auth=" +
+    fbToken;
+
+  if (!fbHttp.begin(fbClient, url))
+    return -2;
+
+  fbHttp.setReuse(true);
+  fbHttp.setTimeout(8000);
+  fbHttp.addHeader("Content-Type", "application/json");
+
+  int code =
+    fbHttp.sendRequest(
+      method,
+      body
+    );
+
+  fbHttp.getString();
+  fbHttp.end();
+
+  if (code == 401)
+    fbToken = "";
+
+  return code;
+}
+
+// ======================================================
+// MINUTE AGGREGATION
+// ======================================================
+
+void aggReset() {
+  agg.n = 0;
+
+  agg.t = 0;
+  agg.h = 0;
+  agg.p = 0;
+  agg.g = 0;
+
+  agg.tx = -1000;
+  agg.tn = 1000;
+  agg.hx = -1000;
+}
+
+void aggFlush() {
+  if (agg.n == 0)
+    return;
+
+  if (pendCount >= PEND_MAX) {
+    memmove(
+      &pend[0],
+      &pend[1],
+      sizeof(Rec) * (PEND_MAX - 1)
+    );
+
+    pendCount = PEND_MAX - 1;
+  }
+
+  Rec &r = pend[pendCount++];
+
+  r.ts = agg.bucket * 60;
+
+  r.t = agg.t / agg.n;
+  r.tx = agg.tx;
+  r.tn = agg.tn;
+
+  r.h = agg.h / agg.n;
+  r.hx = agg.hx;
+
+  r.p = agg.p / agg.n;
+  r.g = agg.g / agg.n;
+
+  r.n = agg.n;
+
+  aggReset();
+}
+
+void aggAdd(
+  uint32_t nowSec,
+  float t,
+  float h,
+  float p,
+  float g
+) {
+  uint32_t bucket = nowSec / 60;
+
+  if (
+    agg.n > 0 &&
+    bucket != agg.bucket
+  ) {
+    aggFlush();
+  }
+
+  if (agg.n == 0)
+    agg.bucket = bucket;
+
+  agg.n++;
+
+  agg.t += t;
+  agg.h += h;
+  agg.p += p;
+  agg.g += g;
+
+  if (t > agg.tx)
+    agg.tx = t;
+
+  if (t < agg.tn)
+    agg.tn = t;
+
+  if (h > agg.hx)
+    agg.hx = h;
+}
+
+// ======================================================
+// SEND MINUTE HISTORY
+// ======================================================
+
+void sendPending(int maxSends) {
+  while (
+    pendCount > 0 &&
+    maxSends-- > 0
+  ) {
+    char buf[200];
+
+    snprintf(
+      buf,
+      sizeof(buf),
+      "{\"ts\":%lu,\"t\":%.2f,\"tx\":%.2f,\"tn\":%.2f,\"h\":%.1f,\"hx\":%.1f,\"p\":%.1f,\"g\":%.1f,\"n\":%u}",
+      (unsigned long)pend[0].ts,
+      pend[0].t,
+      pend[0].tx,
+      pend[0].tn,
+      pend[0].h,
+      pend[0].hx,
+      pend[0].p,
+      pend[0].g,
+      (unsigned)pend[0].n
+    );
+
+    uint32_t ts = pend[0].ts;
+
+    int code =
+      fbSend(
+        "PUT",
+        "/bme/history/" +
+          String((unsigned long)ts),
+        String(buf)
+      );
+
+    Serial.printf(
+      "[FB] history %lu -> HTTP %d\n",
+      (unsigned long)ts,
+      code
+    );
+
+    if (code != 200)
+      return;
+
+    // Delete the record that just became 5 days old.
+    fbSend(
+      "DELETE",
+      "/bme/history/" +
+        String((unsigned long)(ts - RETENTION_SEC)),
+      ""
+    );
+
+    memmove(
+      &pend[0],
+      &pend[1],
+      sizeof(Rec) * (pendCount - 1)
+    );
+
+    pendCount--;
+  }
+}
+
+// ======================================================
+// UPLOAD LATEST BME DATA
+// ======================================================
+
+void uploadLatest(
+  uint32_t nowSec,
+  float t,
+  float h,
+  float p,
+  float g,
+  uint32_t pkt,
+  uint32_t up
+) {
+  char buf[200];
+
+  snprintf(
+    buf,
+    sizeof(buf),
+    "{\"ts\":%lu,\"t\":%.2f,\"h\":%.1f,\"p\":%.1f,\"g\":%.1f,\"pkt\":%lu,\"up\":%lu}",
+    (unsigned long)nowSec,
+    t,
+    h,
+    p,
+    g,
+    (unsigned long)pkt,
+    (unsigned long)up
+  );
+
+  int code =
+    fbSend(
+      "PUT",
+      "/bme/latest",
+      String(buf)
+    );
+
+  if (code != 200) {
+    Serial.printf(
+      "[FB] latest -> HTTP %d\n",
+      code
+    );
+  }
+}
+
+// ======================================================
+// ESP-NOW RECEIVE CALLBACK
+// ======================================================
+
+void OnDataRecv(
+  const esp_now_recv_info_t *recv_info,
+  const uint8_t *incomingData,
+  int len
+) {
+  Serial.println();
+  Serial.println("########################################");
+  Serial.println("       ESP-NOW PACKET RECEIVED");
+  Serial.println("########################################");
+
+  Serial.print("Sender MAC: ");
+
+  Serial.printf(
+    "%02X:%02X:%02X:%02X:%02X:%02X\n",
+    recv_info->src_addr[0],
+    recv_info->src_addr[1],
+    recv_info->src_addr[2],
+    recv_info->src_addr[3],
+    recv_info->src_addr[4],
+    recv_info->src_addr[5]
+  );
+
+  Serial.print("Packet length: ");
+  Serial.println(len);
+
+  Serial.print("Expected length: ");
+  Serial.println(sizeof(SensorData));
+
+  if (len != sizeof(SensorData)) {
+    Serial.println("ERROR: Packet size mismatch.");
+    Serial.println("########################################");
+    return;
+  }
+
+  memcpy(
+    &receivedSensorData,
+    incomingData,
+    sizeof(receivedSensorData)
+  );
+
+  newSensorData = true;
+
+  Serial.println("BME688 PACKET ACCEPTED.");
+  Serial.println("########################################");
+}
+
+// ======================================================
+// BME688 PROCESSING + FIREBASE
+// ======================================================
+
+void uploadBMEData() {
+  static unsigned long lastWarn = 0;
+
+  if (!newSensorData) {
+    if (millis() - lastWarn > 15000) {
+      lastWarn = millis();
+      Serial.println(
+        "[BME] waiting for System 2 packets..."
+      );
+    }
+
+    return;
+  }
+
+  SensorData data = receivedSensorData;
+  newSensorData = false;
+
+  Serial.println();
+  Serial.println("========================================");
+  Serial.println("       MAIN TERMINAL BME688 DATA");
+  Serial.println("========================================");
+
+  float temperatureF =
+    (data.temperature * 9.0 / 5.0) + 32.0;
+
+  Serial.print("Temperature: ");
+  Serial.print(data.temperature, 2);
+  Serial.print(" °C / ");
+  Serial.print(temperatureF, 2);
+  Serial.println(" °F");
+
+  Serial.print("Humidity:    ");
+  Serial.print(data.humidity, 2);
+  Serial.println(" %");
+
+  Serial.print("Pressure:    ");
+  Serial.print(data.pressure, 2);
+  Serial.println(" hPa");
+
+  Serial.print("Gas:         ");
+  Serial.print(data.gasResistance, 2);
+  Serial.println(" kOhms");
+
+  Serial.print("Packet #:    ");
+  Serial.println(data.packetNumber);
+
+  Serial.print("Sensor uptime: ");
+  Serial.print(data.sensorUptimeSeconds);
+  Serial.println(" sec");
+
+  Serial.println("========================================");
+
+  // ====================================================
+  // FIREBASE BME UPLOAD
+  // ====================================================
+
+  time_t nowT = time(nullptr);
+
+  if (nowT < 1700000000) {
+    Serial.println(
+      "[FB] clock not synced yet - not uploading"
+    );
+    return;
+  }
+
+  uint32_t nowSec =
+    (uint32_t)nowT;
+
+  // Build the one-minute history record.
+  aggAdd(
+    nowSec,
+    data.temperature,
+    data.humidity,
+    data.pressure,
+    data.gasResistance
+  );
+
+  if (WiFi.status() == WL_CONNECTED) {
+    // Latest reading: every sensor packet (~10 sec).
+    uploadLatest(
+      nowSec,
+      data.temperature,
+      data.humidity,
+      data.pressure,
+      data.gasResistance,
+      data.packetNumber,
+      data.sensorUptimeSeconds
+    );
+
+    // Send any completed minute records.
+    sendPending(3);
+  }
+}
+
+// ======================================================
+// CAMERA
+// ======================================================
+
+#define CS_PIN 10
+
+Arducam_Mega cam(CS_PIN);
+
+uint8_t buf[128];
+
+#define LED_PIN 18
+
+bool focusDone = false;
+
+// ======================================================
+// BARCODE UART
+// ======================================================
+
+HardwareSerial ScannerSerial(1);
+
+#define RX_PIN 16
+#define TX_PIN 17
+
+String barcodeBuffer = "";
+String lastBarcode = "";
+
+unsigned long lastScanTime = 0;
+const int scanCooldown = 3000;
+
+// ======================================================
+// CROWPANEL UART
+// ======================================================
+
+HardwareSerial PanelSerial(2);
+
+#define PANEL_RX 5
+#define PANEL_TX 4
+
+String panelBuffer = "";
+
+unsigned long lastPanelHello = 0;
+const unsigned long panelHelloInterval = 2000;
+
+// ======================================================
+// CAMERA SETUP
+// ======================================================
+
+void tuneCamera() {
+  cam.setBrightness(CAM_BRIGHTNESS_LEVEL_2);
+  cam.setContrast(CAM_CONTRAST_LEVEL_3);
+  cam.setSharpness(CAM_SHARPNESS_LEVEL_3);
+  cam.setSaturation(CAM_STAURATION_LEVEL_1);
+}
+
+void doFocus() {
+  if (focusDone)
+    return;
+
+  Serial.println("Focusing...");
+
+  cam.setAutoFocus(0x02);
+  delay(2000);
+  cam.setAutoFocus(0x00);
+
+  focusDone = true;
+}
+
+// ======================================================
+// IMAGE CAPTURE
+// ======================================================
+
+void sendImage(
+  WiFiClient &client,
+  int mode
+) {
+  digitalWrite(LED_PIN, HIGH);
+  delay(500);
+
+  cam.takePicture(
+    CAM_IMAGE_MODE_QVGA,
+    CAM_IMAGE_PIX_FMT_JPG
+  );
+
+  delay(50);
+
+  if (mode == 0) {
+    cam.takePicture(
+      CAM_IMAGE_MODE_QVGA,
+      CAM_IMAGE_PIX_FMT_JPG
+    );
+  }
+  else if (mode == 1) {
+    cam.takePicture(
+      CAM_IMAGE_MODE_VGA,
+      CAM_IMAGE_PIX_FMT_JPG
+    );
+  }
+  else {
+    cam.takePicture(
+      CAM_IMAGE_MODE_UXGA,
+      CAM_IMAGE_PIX_FMT_JPG
+    );
+  }
+
+  uint32_t len =
+    cam.getTotalLength();
+
+  if (len < 2000 || len > 250000) {
+    Serial.println("BAD FRAME");
+
+    client.println(
+      "HTTP/1.1 500 Internal Server Error"
+    );
+    client.println("Content-Type: text/plain");
+    client.println("Connection: close");
+    client.println();
+    client.println("Capture failed");
+
+    return;
+  }
+
+  client.println("HTTP/1.1 200 OK");
+  client.println("Content-Type: image/jpeg");
+
+  client.println(
+    "Content-Length: " +
+    String(len)
+  );
+
+  client.println("Connection: close");
+  client.println();
+
+  while (len > 0) {
+    int chunk =
+      (len > sizeof(buf))
+      ? sizeof(buf)
+      : len;
+
+    cam.readBuff(buf, chunk);
+    client.write(buf, chunk);
+
+    len -= chunk;
+  }
+
+  client.flush();
+}
+
+// ======================================================
+// BARCODE
+// ======================================================
+
+void handleBarcode() {
+  while (ScannerSerial.available()) {
+    char c = ScannerSerial.read();
+
+    if (c == '\n' || c == '\r') {
+      String barcode = barcodeBuffer;
+      barcodeBuffer = "";
+
+      barcode.trim();
+
+      if (barcode.length() < 8)
+        return;
+
+      for (int i = 0; i < barcode.length(); i++) {
+        if (!isDigit(barcode[i]))
+          return;
+      }
+
+      if (
+        barcode == lastBarcode &&
+        millis() - lastScanTime < scanCooldown
+      ) {
+        Serial.println("Duplicate ignored");
+        return;
+      }
+
+      lastBarcode = barcode;
+      lastScanTime = millis();
+
+      Serial.println(
+        "\nSCANNED: " +
+        barcode
+      );
+
+      String productName = "Unknown Item";
+
+      if (WiFi.status() == WL_CONNECTED) {
+        HTTPClient http;
+
+        String url =
+          "https://world.openfoodfacts.org/api/v0/product/" +
+          barcode +
+          ".json";
+
+        http.begin(url);
+
+        int code = http.GET();
+
+        if (code == 200) {
+          String payload =
+            http.getString();
+
+          int idx =
+            payload.indexOf(
+              "\"product_name\":\""
+            );
+
+          if (idx != -1) {
+            int s = idx + 16;
+
+            int e =
+              payload.indexOf(
+                "\"",
+                s
+              );
+
+            productName =
+              payload.substring(
+                s,
+                e
+              );
+          }
+        }
+
+        http.end();
+      }
+
+      if (productName == "Unknown Item") {
+        productName =
+          "Item (" +
+          barcode +
+          ")";
+      }
+
+      Serial.println(
+        "Product: " +
+        productName
+      );
+
+      // ==================================================
+      // FIREBASE BARCODE UPLOAD
+      // ==================================================
+
+      if (WiFi.status() == WL_CONNECTED) {
+        if (fbEnsureToken()) {
+          HTTPClient http;
+
+          http.begin(
+            firebaseURL +
+            "?auth=" +
+            fbToken
+          );
+
+          http.addHeader(
+            "Content-Type",
+            "application/json"
+          );
+
+          String jsonData = "{";
+
+          jsonData +=
+            "\"name\":\"" +
+            productName +
+            "\",";
+
+          jsonData +=
+            "\"barcode\":\"" +
+            barcode +
+            "\",";
+
+          jsonData +=
+            "\"fullness\":\"🟢 Full\",";
+
+          jsonData +=
+            "\"expiration\":\"PENDING\",";
+
+          jsonData +=
+            "\"added\":" +
+            String((unsigned long)time(nullptr)) +
+            ",";
+
+          jsonData +=
+            "\"source\":\"scan\"";
+
+          jsonData += "}";
+
+          int res =
+            http.POST(jsonData);
+
+          Serial.println(
+            "Firebase response: " +
+            String(res)
+          );
+
+          http.end();
+        }
+        else {
+          Serial.println(
+            "[FB] Barcode upload skipped - authentication failed"
+          );
+        }
+      }
+
+      Serial.println("Ready...");
+    }
+    else if (c >= 32 && c <= 126) {
+      barcodeBuffer += c;
+
+      if (barcodeBuffer.length() > 100)
+        barcodeBuffer = "";
+    }
+  }
+}
+
+// ======================================================
+// CROWPANEL UART
+// ======================================================
+
+void sendPanelHeartbeat() {
+  PanelSerial.println("MAIN_HEARTBEAT");
+
+  Serial.println(
+    "UART -> CrowPanel: MAIN_HEARTBEAT"
+  );
+}
+
+void handlePanelUART() {
+  static unsigned long lastPanelHeartbeat = 0;
+
+  if (
+    millis() - lastPanelHeartbeat >= 1000
+  ) {
+    lastPanelHeartbeat = millis();
+    sendPanelHeartbeat();
+  }
+
+  while (PanelSerial.available()) {
+    char c = PanelSerial.read();
+
+    if (c == '\n' || c == '\r') {
+      if (panelBuffer.length() > 0) {
+        Serial.print(
+          "UART <- CrowPanel: "
+        );
+
+        Serial.println(panelBuffer);
+
+        if (panelBuffer == "TOUCH_TEST") {
+          Serial.println(
+            ">>> TOUCH TEST RECEIVED <<<"
+          );
+
+          PanelSerial.println("ACK");
+
+          Serial.println(
+            "UART -> CrowPanel: ACK"
+          );
+        }
+
+        panelBuffer = "";
+      }
+    }
+    else if (c >= 32 && c <= 126) {
+      panelBuffer += c;
+
+      if (panelBuffer.length() > 100)
+        panelBuffer = "";
+    }
+  }
+}
+
+// ======================================================
+// WIFI SETUP
+// ======================================================
+
+void connectWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+
+  WiFi.begin(
+    ssid,
+    password
+  );
+
+  Serial.print(
+    "Connecting to Wi-Fi"
+  );
+
+  while (
+    WiFi.status() != WL_CONNECTED
+  ) {
+    delay(300);
+    Serial.print(".");
+  }
+
+  Serial.println();
+  Serial.println("WiFi OK");
+
+  Serial.print("Main ESP32 IP: ");
+  Serial.println(WiFi.localIP());
+
+  Serial.print("MAIN ESP32 MAC: ");
+  Serial.println(WiFi.macAddress());
+
+  Serial.print("MAIN WIFI CHANNEL: ");
+  Serial.println(WiFi.channel());
+
+  // NTP
+  configTime(
+    gmtOffset_sec,
+    daylightOffset_sec,
+    ntpServer
+  );
+
+  Serial.println(
+    "NTP time synchronization started."
+  );
+}
+
+// ======================================================
+// SETUP
+// ======================================================
+
+void setup() {
+  Serial.begin(115200);
+  delay(1000);
+
+  // ====================================================
+  // CAMERA
+  // ====================================================
+
+  pinMode(
+    LED_PIN,
+    OUTPUT
+  );
+
+  digitalWrite(
+    LED_PIN,
+    HIGH
+  );
+
+  SPI.begin(
+    12,
+    13,
+    11,
+    CS_PIN
+  );
+
+  SPI.setFrequency(1000000);
+
+  if (cam.begin() != 0) {
+    Serial.println("CAM FAIL");
+
+    while (1);
+  }
+
+  tuneCamera();
+
+  delay(1000);
+
+  doFocus();
+
+  // ====================================================
+  // BARCODE
+  // ====================================================
+
+  ScannerSerial.begin(
+    9600,
+    SERIAL_8N1,
+    RX_PIN,
+    TX_PIN
+  );
+
+  // ====================================================
+  // CROWPANEL
+  // ====================================================
+
+  PanelSerial.begin(
+    115200,
+    SERIAL_8N1,
+    PANEL_RX,
+    PANEL_TX
+  );
+
+  Serial.println();
+  Serial.println("CrowPanel UART READY");
+  Serial.println("TX = GPIO4");
+  Serial.println("RX = GPIO5");
+
+  // ====================================================
+  // WIFI
+  // ====================================================
+
+  connectWiFi();
+
+  // ====================================================
+  // ESP-NOW
+  // ====================================================
+
+  Serial.println();
+  Serial.println(
+    "Initializing ESP-NOW receiver..."
+  );
+
+  if (esp_now_init() != ESP_OK) {
+    Serial.println(
+      "ERROR: ESP-NOW initialization failed!"
+    );
+
+    while (1) {
+      delay(1000);
+    }
+  }
+
+  esp_now_register_recv_cb(
+    OnDataRecv
+  );
+
+  Serial.println(
+    "ESP-NOW receiver READY."
+  );
+
+  Serial.println(
+    "Waiting for BME688 sensor..."
+  );
+
+  // ====================================================
+  // WEB SERVER
+  // ====================================================
+
+  server.begin();
+
+  Serial.println();
+  Serial.println("==============================");
+  Serial.println(" MAIN TERMINAL READY");
+  Serial.println("==============================");
+}
+
+// ======================================================
+// LOOP
+// ======================================================
+
+void loop() {
+  // BME688
+  uploadBMEData();
+
+  // CrowPanel UART
+  handlePanelUART();
+
+  // ====================================================
+  // WEB SERVER
+  // ====================================================
+
+  WiFiClient client =
+    server.available();
+
+  if (client) {
+    while (!client.available())
+      delay(1);
+
+    String req =
+      client.readStringUntil('\r');
+
+    client.flush();
+
+    if (req.indexOf("GET / ") >= 0) {
+      client.println("HTTP/1.1 200 OK");
+      client.println("Content-Type: text/html");
+      client.println();
+
+      client.println(
+        "<h2>ESP32 SYSTEM</h2>"
+      );
+
+      client.println(
+        "<a href='/capture'>CAPTURE</a>"
+      );
+    }
+    else if (
+      req.indexOf("/capture") >= 0
+    ) {
+      sendImage(client, 1);
+      client.stop();
+    }
+    else {
+      client.stop();
+    }
+  }
+
+  // Barcode
+  handleBarcode();
+}

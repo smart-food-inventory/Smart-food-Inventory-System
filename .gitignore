@@ -6,6 +6,8 @@ firmware/managed_components/
 *.bin
 *.elf
 *.map
+# Arduino sketch credentials -- secrets.example.h IS committed
+firmware/**/secrets.h
 
 # Flutter / Dart
 app/.dart_tool/
@@ -34,6 +36,7 @@ backend/config.py          # local IPs and Tesseract path -- config.example.py I
 firebase-debug.log
 *-service-account*.json
 serviceAccountKey.json
+serviceAccountKey*.json
 
 # Secrets and credentials
 *.pem
