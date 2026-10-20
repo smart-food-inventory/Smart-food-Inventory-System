@@ -44,6 +44,19 @@
 #include <time.h>
 
 #include "secrets.h"   // WiFi + Firebase credentials (NOT committed - copy secrets.example.h)
+// OCR server that reads the expiration date from a photo (backend/app.py /ocr).
+// Set these in secrets.h. The defaults keep an older secrets.h compiling.
+#ifndef SECRET_OCR_URL
+#define SECRET_OCR_URL ""  // e.g. "https://fridge-ocr.onrender.com/ocr"
+#endif
+#ifndef SECRET_OCR_TOKEN
+#define SECRET_OCR_TOKEN ""  // same value as OCR_TOKEN on the server, or ""
+#endif
+// 1 = after every barcode scan, also photograph the label and read its date.
+// 0 = only when "Read date" is tapped on the fridge screen.
+#ifndef OCR_AFTER_SCAN
+#define OCR_AFTER_SCAN 0
+#endif
 
 // ======================================================
 // WIFI
@@ -760,6 +773,152 @@ void sendImage(
 // BARCODE
 // ======================================================
 
+// ======================================================
+// EXPIRATION DATE: photo -> OCR server -> fridge screen
+// ======================================================
+
+String pendingPhotoCode = "";
+bool photoPending = false;
+unsigned long photoDueAt = 0;
+
+bool isIsoDate(const String &s) {
+  if (s.length() != 10) return false;
+  for (int i = 0; i < 10; i++) {
+    char c = s[i];
+    if (i == 4 || i == 7) {
+      if (c != '-') return false;
+    } else if (!isDigit(c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Photographs the label and posts it to SECRET_OCR_URL as the multipart
+// field "image" (the same request the phone app sends).
+// Returns the date as "YYYY-MM-DD", or "" when none was found.
+String readDateFromCamera() {
+  String url = SECRET_OCR_URL;
+  if (!url.length()) {
+    Serial.println("[OCR] SECRET_OCR_URL is not set in secrets.h");
+    return "";
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[OCR] no Wi-Fi");
+    return "";
+  }
+
+  // Split https://host[:port]/path
+  bool https = url.startsWith("https://");
+  int hostStart = url.indexOf("://") + 3;
+  int pathStart = url.indexOf('/', hostStart);
+  String hostPort = pathStart < 0 ? url.substring(hostStart) : url.substring(hostStart, pathStart);
+  String path = pathStart < 0 ? String("/ocr") : url.substring(pathStart);
+  String host = hostPort;
+  uint16_t port = https ? 443 : 80;
+  int colon = hostPort.indexOf(':');
+  if (colon >= 0) {
+    host = hostPort.substring(0, colon);
+    port = hostPort.substring(colon + 1).toInt();
+  }
+
+  // The first frame lets exposure settle; the second one is sent.
+  digitalWrite(LED_PIN, HIGH);
+  delay(300);
+  cam.takePicture(CAM_IMAGE_MODE_UXGA, CAM_IMAGE_PIX_FMT_JPG);
+  delay(50);
+  cam.takePicture(CAM_IMAGE_MODE_UXGA, CAM_IMAGE_PIX_FMT_JPG);
+  uint32_t len = cam.getTotalLength();
+  if (len < 2000 || len > 600000) {
+    Serial.printf("[OCR] bad frame (%lu bytes)\n", (unsigned long)len);
+    return "";
+  }
+  Serial.printf("[OCR] photo %lu bytes -> %s\n", (unsigned long)len, url.c_str());
+
+  WiFiClientSecure secure;
+  WiFiClient plain;
+  WiFiClient *net = &plain;
+  if (https) {
+    secure.setInsecure();  // no certificate pinning on this project
+    net = &secure;
+  }
+  if (!net->connect(host.c_str(), port)) {
+    Serial.println("[OCR] could not connect to " + host);
+    return "";
+  }
+
+  const char *boundary = "----FreshTrackLabelPhoto";
+  String head = String("--") + boundary + "\r\n" +
+                "Content-Disposition: form-data; name=\"image\"; filename=\"label.jpg\"\r\n" +
+                "Content-Type: image/jpeg\r\n\r\n";
+  String tail = String("\r\n--") + boundary + "--\r\n";
+
+  net->print(String("POST ") + path + " HTTP/1.1\r\n");
+  net->print(String("Host: ") + host + "\r\n");
+  net->print(String("Content-Type: multipart/form-data; boundary=") + boundary + "\r\n");
+  net->print(String("Content-Length: ") + String((unsigned long)(head.length() + len + tail.length())) + "\r\n");
+  if (strlen(SECRET_OCR_TOKEN)) net->print(String("X-OCR-Token: ") + SECRET_OCR_TOKEN + "\r\n");
+  net->print("Connection: close\r\n\r\n");
+  net->print(head);
+
+  // Stream the JPEG straight from the camera. readBuff takes at most 255
+  // bytes per call, so fill a 1 KB buffer in 128-byte pieces.
+  static uint8_t out[1024];
+  uint32_t left = len;
+  while (left > 0) {
+    size_t n = 0;
+    while (n < sizeof(out) && left > 0) {
+      uint8_t piece = left > 128 ? 128 : (uint8_t)left;
+      cam.readBuff(out + n, piece);
+      n += piece;
+      left -= piece;
+    }
+    if (net->write(out, n) != n) {
+      Serial.println("[OCR] upload failed");
+      net->stop();
+      return "";
+    }
+  }
+  net->print(tail);
+
+  // Wait for the answer. A hosted server that was asleep can take ~50 s.
+  String resp;
+  unsigned long deadline = millis() + 70000;
+  while ((net->connected() || net->available()) && (long)(deadline - millis()) > 0) {
+    if (net->available()) {
+      char c = net->read();
+      if (resp.length() < 4000) resp += c;
+    } else {
+      delay(10);
+    }
+  }
+  net->stop();
+
+  int bodyAt = resp.indexOf("\r\n\r\n");
+  String body = bodyAt >= 0 ? resp.substring(bodyAt + 4) : resp;
+  Serial.println("[OCR] reply: " + resp.substring(0, resp.indexOf('\r')));
+  Serial.println("[OCR] " + body.substring(0, 300));
+
+  bool success = false;
+  int s = body.indexOf("\"success\"");
+  if (s >= 0) {
+    int v = body.indexOf(':', s) + 1;
+    while (v > 0 && v < (int)body.length() && body[v] == ' ') v++;
+    success = v > 0 && body.startsWith("true", v);
+  }
+  String date = success ? jsonStr(body, "date") : String("");
+  return isIsoDate(date) ? date : String("");
+}
+
+// Reads the date and tells the fridge screen: DATE:<barcode>:<YYYY-MM-DD|NONE>
+void handlePhotoRequest(const String &code) {
+  PanelSerial.println("DATE_BUSY");
+  Serial.println("[OCR] reading the date for " + (code.length() ? code : String("(no barcode)")));
+  String date = readDateFromCamera();
+  String msg = "DATE:" + code + ":" + (date.length() ? date : String("NONE"));
+  PanelSerial.println(msg);
+  Serial.println("UART -> CrowPanel: " + msg);
+}
 void handleBarcode() {
   while (ScannerSerial.available()) {
     char c = ScannerSerial.read();
@@ -799,6 +958,11 @@ void handleBarcode() {
       // household (users/<uid>/fridge_items). The old direct upload to the
       // shared /fridge_items path is blocked by the per-user database rules.
       PanelSerial.println("SCAN:" + barcode);
+      if (OCR_AFTER_SCAN) {
+        pendingPhotoCode = barcode;
+        photoPending = true;
+        photoDueAt = millis() + 1500;  // a moment to turn the date toward the camera
+      }
       Serial.println("UART -> CrowPanel: SCAN:" + barcode);
 
       Serial.println("Ready...");
@@ -845,6 +1009,13 @@ void handlePanelUART() {
 
         Serial.println(panelBuffer);
 
+        if (panelBuffer.startsWith("PHOTO:")) {
+          // "Read date" was tapped on the fridge screen.
+          pendingPhotoCode = panelBuffer.substring(6);
+          pendingPhotoCode.trim();
+          photoPending = true;
+          photoDueAt = millis();
+        }
         if (panelBuffer == "TOUCH_TEST") {
           Serial.println(
             ">>> TOUCH TEST RECEIVED <<<"
@@ -1089,4 +1260,9 @@ void loop() {
 
   // Barcode
   handleBarcode();
+  // Expiration date photo (asked for by the screen, or after a scan)
+  if (photoPending && (long)(millis() - photoDueAt) >= 0) {
+    photoPending = false;
+    handlePhotoRequest(pendingPhotoCode);
+  }
 }

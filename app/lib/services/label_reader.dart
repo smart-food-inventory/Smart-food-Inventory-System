@@ -12,6 +12,13 @@ const kOcrEndpoint = String.fromEnvironment(
   defaultValue: 'http://172.20.10.2:5000/ocr',
 );
 
+/// Optional shared token for a hosted OCR server (backend OCR_TOKEN):
+///   flutter build web --dart-define=OCR_TOKEN=...
+const kOcrToken = String.fromEnvironment('OCR_TOKEN');
+
+Map<String, String> _tokenHeader() =>
+    kOcrToken.isEmpty ? const {} : {'X-OCR-Token': kOcrToken};
+
 /// Result of asking the backend to read the date printed on a label.
 class LabelReadResult {
   const LabelReadResult({this.date, this.message});
@@ -36,7 +43,7 @@ Future<LabelReadResult> readExpirationFromLabel({
     final response = await c
         .post(
           Uri.parse(kOcrEndpoint),
-          headers: {'Content-Type': 'application/json'},
+          headers: {'Content-Type': 'application/json', ..._tokenHeader()},
         )
         .timeout(timeout);
     if (response.statusCode != 200) {
@@ -76,13 +83,13 @@ Future<LabelReadResult> readExpirationFromPhoto(
   final c = client ?? http.Client();
   try {
     final request = http.MultipartRequest('POST', Uri.parse(kOcrEndpoint))
-      ..files.add(http.MultipartFile.fromBytes(
-        'image',
-        jpegBytes,
-        filename: 'label.jpg',
-      ));
-    final response =
-        await http.Response.fromStream(await c.send(request).timeout(timeout));
+      ..headers.addAll(_tokenHeader())
+      ..files.add(
+        http.MultipartFile.fromBytes('image', jpegBytes, filename: 'label.jpg'),
+      );
+    final response = await http.Response.fromStream(
+      await c.send(request).timeout(timeout),
+    );
     // The server answers 400 with JSON when it found no date; only a
     // non-JSON answer means it is not running.
     Object? data;

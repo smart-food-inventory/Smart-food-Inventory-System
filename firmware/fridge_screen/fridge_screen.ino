@@ -96,6 +96,12 @@ HardwareSerial MainESP32Serial(2);
 String uartMessage = "";
 uint32_t lastHeartbeatReceived = 0;
 String pendingScan = "";          // barcode received from the main terminal, not handled yet
+String pendingDate = "";      // "YYYY-MM-DD" or "NONE" from the camera, not handled yet
+String pendingDateCode = "";  // barcode that date belongs to
+bool dateBusySeen = false;    // main terminal started reading a date
+bool addReadingDate = false;  // waiting for the main terminal's camera
+uint32_t dateAskedAt = 0;
+#define DATE_TIMEOUT_MS 80000UL
 
 // ----------------------------------------------------------------- colours
 // FreshTrack palette (app/lib/theme/freshtrack.dart)
@@ -299,6 +305,17 @@ void handleUART()
     if (c == '\n' || c == '\r') {
       if (uartMessage.length() > 0) {
         if (uartMessage == "MAIN_HEARTBEAT" || uartMessage == "ACK") {
+          lastHeartbeatReceived = millis();
+        } else if (uartMessage == "DATE_BUSY") {
+          lastHeartbeatReceived = millis();
+          dateBusySeen = true;
+        } else if (uartMessage.startsWith("DATE:")) {
+          int sep = uartMessage.indexOf(':', 5);
+          if (sep > 0) {
+            pendingDateCode = uartMessage.substring(5, sep);
+            pendingDate = uartMessage.substring(sep + 1);
+            pendingDate.trim();
+          }
           lastHeartbeatReceived = millis();
         } else if (uartMessage.startsWith("SCAN:")) {
           String code = uartMessage.substring(5);
@@ -1370,6 +1387,7 @@ int connectSaved()
 #define HIT_A_SAVE   19
 #define HIT_A_CANCEL 20
 #define HIT_SWALLOW  21
+#define HIT_A_READ 22
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -1445,6 +1463,7 @@ void openAdd(int type)
   addNotFound = false;
   addFull = 0;
   addDays = -2;
+  addReadingDate = false;
   addMsg = "";
   detailIdx = -1;
 }
@@ -1814,9 +1833,19 @@ void drawAddSheet(LovyanGFX &g)
   else if (addDays == 0)  when = prettyInDays(0) + "  (today)";
   else if (addDays == 1)  when = prettyInDays(1) + "  (tomorrow)";
   else                    when = prettyInDays(addDays) + "  (in " + String(addDays) + " days)";
+  if (addReadingDate) { when = "Reading the date from the camera..."; whenColor = C_INK_SOFT; }
   g.setFont(&fonts::FreeSansBold12pt7b);
   g.setTextColor(whenColor);
-  g.drawString(when.c_str(), 190, 288);
+  g.drawString(ellipsize(g, when, addType == 0 ? 400 : 560).c_str(), 190, 288);
+  if (addType == 0) {  // packaged food has a printed date the camera can read
+    g.fillSmoothRoundRect(604, 280, 148, 30, 15, addReadingDate ? C_FIELD : C_GREEN_SOFT);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(addReadingDate ? C_MUTED : C_GREEN_DARK);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(addReadingDate ? "Reading..." : "Read date", 678, 295);
+    g.setTextDatum(textdatum_t::top_left);
+    addHit(600, 276, 156, 34, HIT_A_READ, 0);
+  }
 
   g.fillSmoothRoundRect(48, 316, 56, 44, 12, C_FIELD);
   g.fillSmoothRoundRect(110, 316, 56, 44, 12, C_FIELD);
@@ -2307,6 +2336,16 @@ void handleTap(int x, int y)
       addOpen = false;
       needRedraw = true;
       break;
+    case HIT_A_READ:
+      if (!addReadingDate) {
+        // The main terminal photographs the label and answers DATE:<code>:<date>
+        MainESP32Serial.println("PHOTO:" + addBarcode);
+        addReadingDate = true;
+        dateAskedAt = millis();
+        addMsg = "";
+        needRedraw = true;
+      }
+      break;
     case HIT_SWALLOW:
       break;
   }
@@ -2390,6 +2429,41 @@ void loop()
     pendingScan = "";
   }
 
+  // ---- an expiration date read by the camera ----
+  if (dateBusySeen) {
+    dateBusySeen = false;
+    if (addOpen && addType == 0 && !addReadingDate) {
+      addReadingDate = true;  // started by the main terminal after a scan
+      dateAskedAt = millis();
+      needRedraw = true;
+    }
+  }
+  if (pendingDate.length()) {
+    String iso = pendingDate, code = pendingDateCode;
+    pendingDate = "";
+    bool forThisItem = addOpen && addType == 0 &&
+                       (!code.length() || !addBarcode.length() || code == addBarcode);
+    if (forThisItem) {
+      addReadingDate = false;
+      int d = 0;
+      if (iso == "NONE" || !daysUntil(iso, d)) {
+        addMsg = "Couldn't read the date. Turn it toward the camera, or pick it below.";
+      } else if (d < 0) {
+        addMsg = "The label says " + iso + ", which has already passed.";
+      } else {
+        addDays = d;
+        addMsg = "";
+        toast = "Date read from the label: " + iso;
+        toastUntil = millis() + 4000;
+      }
+      needRedraw = true;
+    }
+  }
+  if (addReadingDate && millis() - dateAskedAt > DATE_TIMEOUT_MS) {
+    addReadingDate = false;
+    addMsg = "No answer from the camera. Pick the date below.";
+    needRedraw = true;
+  }
   // ---- new data / state from the network task ----
   if (dataVersion != seenVersion) {
     seenVersion = dataVersion;
