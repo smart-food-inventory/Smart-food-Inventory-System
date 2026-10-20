@@ -6,6 +6,11 @@ import numpy as np
 import pytesseract
 import time
 import re
+import os
+import shutil
+import date_parser  # expiration date formats (backend/date_parser.py)
+import photo_ocr    # phone photos: find, crop, rotate the label
+import cloud_ocr     # Google Vision OCR (key: GOOGLE_VISION_API_KEY)
 import socket
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -14,11 +19,28 @@ from flask_cors import CORS
 
 
 # ************ Configuration ***********
-pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
-ESP32_URL = "http://172.20.10.7/capture"       #CHANGE BASED ON WHAT ARDUINO SENDS OUT
+# Tesseract: $TESSERACT_CMD, else whatever is on PATH (Linux/Codespace),
+# else the default Windows install location.
+pytesseract.pytesseract.tesseract_cmd = (
+    os.environ.get("TESSERACT_CMD")
+    or shutil.which("tesseract")
+    or r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+)
+ESP32_URL = os.environ.get("ESP32_URL", "http://172.20.10.7/capture")       #CHANGE BASED ON WHAT ARDUINO SENDS OUT
 socket.setdefaulttimeout(5)
 
 app = Flask(__name__)
+# Optional shared token for a hosted server. When OCR_TOKEN is set, POST /ocr
+# must send the same value in the X-OCR-Token header (app and ESP32 do).
+OCR_TOKEN = os.environ.get("OCR_TOKEN", "").strip()
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB photos at most
+
+
+@app.before_request
+def _check_ocr_token():
+    if OCR_TOKEN and request.path == "/ocr" and request.method == "POST":
+        if request.headers.get("X-OCR-Token", "") != OCR_TOKEN:
+            return jsonify({"success": False, "message": "Missing or wrong OCR token"}), 401
 CORS(app)
 
 # ********** Settings, important ***************
@@ -31,7 +53,8 @@ CONFIDENCE_THRESHOLD  = 2    # minimum hits to accept a date at end of burst !!!
 EARLY_EXIT_HITS       = 6    # stop immediately once a date is seen this many times !!
 
 # ********** Debug window **************
-SHOW_DEBUG_WINDOW = True
+# Set SHOW_DEBUG_WINDOW=0 where there is no screen (Codespace, server).
+SHOW_DEBUG_WINDOW = os.environ.get("SHOW_DEBUG_WINDOW", "1") == "1"
 
 # ************ ROI Window(adjustable..seperate code found perfect settings! )******
 ROI_LEFT_PERCENT   = 0.33000000000000007
@@ -234,7 +257,7 @@ def clean_text(text):
     return text
 
 # ************** Image processing! *****************
-def process_image(img):
+def process_image(img, use_roi=True):
     """
     ROI upscaled 2× then run through fast filter stack.
     fastNlMeansDenoising and bilateralFilter are replaced with GaussianBlur
@@ -249,10 +272,14 @@ def process_image(img):
         roi_right  = min(roi_left + int(w * ROI_WIDTH_PERCENT), w)
         roi_bottom = min(roi_top  + int(h * ROI_HEIGHT_PERCENT), h)
 
-        roi = img[roi_top:roi_bottom, roi_left:roi_right]
+        # Phone photos are already aimed at the date: use the whole image.
+
+        roi = img[roi_top:roi_bottom, roi_left:roi_right] if use_roi else img
 
         # 2× upscale — Tesseract require for small printed text
-        roi = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        # Phone photos are already large: only enlarge the small ESP32 crop.
+        if use_roi:
+            roi = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
 
         print(f"  [PROCESS] ROI upscaled → {roi.shape[1]}×{roi.shape[0]}")
 
@@ -318,8 +345,8 @@ def _ocr_worker(variant_name, thresh, psm):
     try:
         raw   = pytesseract.image_to_string(thresh, config=f"--psm {psm} --oem 3")
         clean = clean_text(raw)
-        date  = extract_date(clean)  if len(clean) >= MIN_TEXT_LEN else None
-        label = detect_label(clean)  if len(clean) >= MIN_TEXT_LEN else None
+        date  = date_parser.extract_date(clean)  if len(clean) >= MIN_TEXT_LEN else None
+        label = date_parser.detect_label(clean)  if len(clean) >= MIN_TEXT_LEN else None
         return {
             'variant':         variant_name,
             'psm':             psm,
@@ -327,7 +354,7 @@ def _ocr_worker(variant_name, thresh, psm):
             'clean':           clean,
             'date':            date,
             'label':           label,
-            'normalized_date': normalize_date(date),
+            'normalized_date': date_parser.normalize_date(date),
             'has_text':        len(clean) >= MIN_TEXT_LEN,
         }
     except Exception as e:
@@ -528,6 +555,66 @@ def start_viewer():
     return jsonify({"status": "Viewer closed"})
 
 # ********** OCR Endpoint **********
+UPLOAD_MAX_SIDE = 1600   # Vision reads small print better at higher resolution
+
+
+PHOTO_OCR_TIMEOUT = 25   # seconds per Tesseract run on a phone photo
+
+
+def ocr_photo(img):
+    """Read the expiration date from a phone photo.
+
+    1. Google Cloud Vision (cloud_ocr.py) when GOOGLE_VISION_API_KEY is set:
+       handles colored/shiny packaging, dot-matrix print and sideways text.
+    2. Tesseract on cropped text patches (photo_ocr.py) if Vision is not set
+       up, fails, or finds no date.
+    The photo is only held in memory; nothing is written to disk.
+    """
+    found, texts, source = None, [], None
+    if cloud_ocr.is_configured():
+        try:
+            text = cloud_ocr.read_text(img)
+            texts.append(text.replace('\n', ' / '))
+            found = date_parser.find_expiration(text)
+            source = 'google_vision'
+            print(f"  [PHOTO] Vision: {text.replace(chr(10), ' / ')[:120]!r} -> {found}")
+        except RuntimeError as e:
+            print(f"  [PHOTO] Vision failed, using Tesseract: {e}")
+    if found is None:
+        tess_found, tess_texts = photo_ocr.read_photo(img)
+        texts += tess_texts
+        if tess_found is not None:
+            found, source = tess_found, 'tesseract'
+
+    text = ' | '.join(texts)
+    has_text = len(text) >= MIN_TEXT_LEN
+    return [{
+        'variant': source or 'none', 'psm': 0, 'raw': text, 'clean': text,
+        'date': found.raw if found else None,
+        'label': date_parser.detect_label(text) if has_text else None,
+        'normalized_date': found.iso if found else None,
+        'has_text': has_text,
+    }]
+
+
+def _uploaded_image():
+    """Photo sent by the app as multipart field 'image', or None.
+
+    None means no photo was sent, so /ocr captures from the ESP32 as before.
+    """
+    f = request.files.get('image')
+    if f is None:
+        return None
+    img = cv2.imdecode(np.frombuffer(f.read(), np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError("Could not read the uploaded photo")
+    h, w = img.shape[:2]
+    scale = UPLOAD_MAX_SIDE / max(h, w)
+    if scale < 1:
+        img = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return img
+
+
 @app.route('/ocr', methods=['POST'])
 def ocr_scan():
 
@@ -545,25 +632,35 @@ def ocr_scan():
         all_clean_texts  = []
         attempts         = 0
 
-        for i in range(BURST_COUNT):
+        uploaded = _uploaded_image()   # None -> use the ESP32 camera
+        # A hosted server has no ESP32 on its network to pull from (ESP32_URL=none).
+        if uploaded is None and not ESP32_URL.startswith("http"):
+            return jsonify({"success": False,
+                            "message": "Send a photo of the label as the 'image' field."}), 400
+
+        # One photo from the app needs one pass; the ESP32 gets a burst.
+
+        for i in range(1 if uploaded is not None else BURST_COUNT):
 
             attempts += 1
             t_attempt = time.time()
             print(f"[OCR] ------------ ATTEMPT {attempts}/{BURST_COUNT} ----------")
 
-            img = get_image()
+            img = uploaded if uploaded is not None else get_image()
             if img is None:
                 print(f"  ❌ No image from ESP32\n")
                 continue
 
             print(f"  ✅ Image: {img.shape}")
 
-            processed = process_image(img)
+            processed = process_image(img, use_roi=uploaded is None)
             if processed is None:
                 print(f"  ❌ Processing failed\n")
                 continue
 
-            results = ocr_image(processed, attempt_num=attempts)
+            results = (ocr_photo(img) if uploaded is not None
+
+                       else ocr_image(processed, attempt_num=attempts))
 
             # ── Collect this attempt's results ──
             dates_this_attempt = []
@@ -603,7 +700,8 @@ def ocr_scan():
 
         if burst_norm_dates:
             top_norm, top_count = Counter(burst_norm_dates).most_common(1)[0]
-            if top_count >= CONFIDENCE_THRESHOLD:
+            needed = 1 if uploaded is not None else CONFIDENCE_THRESHOLD
+            if top_count >= needed:
                 stable_norm = top_norm
                 stable_date = burst_raw_dates.get(top_norm)
 

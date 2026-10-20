@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:table_calendar/table_calendar.dart';
+
 import '../services/user_db.dart';
 
 class CalendarScreen extends StatefulWidget {
@@ -40,20 +41,23 @@ class _CalendarScreenState extends State<CalendarScreen> {
         title: const Text("📅 Calendar"),
         actions: [
           IconButton(
-            icon: Icon(yearView ? Icons.calendar_today : Icons.calendar_view_month),
+            icon: Icon(
+              yearView ? Icons.calendar_today : Icons.calendar_view_month,
+            ),
             onPressed: () => setState(() => yearView = !yearView),
-          )
+          ),
         ],
       ),
       body: StreamBuilder(
         stream: ref.onValue,
         builder: (context, snapshot) {
-          if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+          if (!snapshot.hasData)
+            return const Center(child: CircularProgressIndicator());
 
           final data = snapshot.data!.snapshot.value;
           final map = data is Map
-            ? Map<dynamic, dynamic>.from(data)
-            : <dynamic, dynamic>{};
+              ? Map<dynamic, dynamic>.from(data)
+              : <dynamic, dynamic>{};
           final events = buildEvents(map);
 
           // *********** YEAR VIEW (With item "dots")
@@ -74,7 +78,10 @@ class _CalendarScreenState extends State<CalendarScreen> {
                       ),
                       Text(
                         viewYear.toString(),
-                        style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                        style: const TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
                       IconButton(
                         icon: const Icon(Icons.arrow_right, size: 28),
@@ -91,16 +98,27 @@ class _CalendarScreenState extends State<CalendarScreen> {
                 Expanded(
                   child: GridView.builder(
                     padding: const EdgeInsets.all(10),
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: 3, // 3 months per row
-                      childAspectRatio: 1,
-                    ),
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: 3, // 3 months per row
+                          childAspectRatio: 1,
+                        ),
                     itemCount: 12,
                     itemBuilder: (context, monthIndex) {
                       final month = monthIndex + 1;
                       final monthName = [
-                        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-                        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+                        'Jan',
+                        'Feb',
+                        'Mar',
+                        'Apr',
+                        'May',
+                        'Jun',
+                        'Jul',
+                        'Aug',
+                        'Sep',
+                        'Oct',
+                        'Nov',
+                        'Dec',
                       ][monthIndex];
 
                       // Get days in this month that have events
@@ -130,34 +148,46 @@ class _CalendarScreenState extends State<CalendarScreen> {
                                 // Month name
                                 Text(
                                   monthName,
-                                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                  ),
                                 ),
                                 const SizedBox(height: 8),
 
                                 // Days grid (7 columns for week)
                                 Expanded(
                                   child: GridView.builder(
-                                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                      crossAxisCount: 7,
-                                    ),
+                                    gridDelegate:
+                                        const SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: 7,
+                                        ),
                                     itemCount: daysInMonth,
-                                    physics: const NeverScrollableScrollPhysics(),
+                                    physics:
+                                        const NeverScrollableScrollPhysics(),
                                     itemBuilder: (context, dayIndex) {
                                       final day = dayIndex + 1;
-                                      final hasEvent = daysWithEvents.containsKey(day);
-                                      final eventItems = daysWithEvents[day] ?? [];
+                                      final hasEvent = daysWithEvents
+                                          .containsKey(day);
 
                                       // Check if expired or expiring soon
                                       Color dotColor = Colors.transparent;
                                       if (hasEvent) {
                                         final now = DateTime.now();
-                                        final expDate = DateTime(viewYear, month, day);
-                                        final daysLeft = expDate.difference(now).inDays;
+                                        final expDate = DateTime(
+                                          viewYear,
+                                          month,
+                                          day,
+                                        );
+                                        final daysLeft = expDate
+                                            .difference(now)
+                                            .inDays;
 
                                         if (daysLeft <= 0) {
                                           dotColor = Colors.red; // Expired
                                         } else if (daysLeft <= 2) {
-                                          dotColor = Colors.orange; // Expiring soon
+                                          dotColor =
+                                              Colors.orange; // Expiring soon
                                         } else {
                                           dotColor = Colors.green; // Safe
                                         }
@@ -165,11 +195,14 @@ class _CalendarScreenState extends State<CalendarScreen> {
 
                                       return Center(
                                         child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
                                           children: [
                                             Text(
                                               day.toString(),
-                                              style: const TextStyle(fontSize: 10),
+                                              style: const TextStyle(
+                                                fontSize: 10,
+                                              ),
                                             ),
                                             if (hasEvent)
                                               Container(
@@ -203,21 +236,42 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     children: [
                       Row(
                         children: [
-                          Container(width: 12, height: 12, decoration: BoxDecoration(color: Colors.green, shape: BoxShape.circle)),
+                          Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: Colors.green,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
                           const SizedBox(width: 8),
                           const Text("Safe", style: TextStyle(fontSize: 12)),
                         ],
                       ),
                       Row(
                         children: [
-                          Container(width: 12, height: 12, decoration: BoxDecoration(color: Colors.orange, shape: BoxShape.circle)),
+                          Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: Colors.orange,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
                           const SizedBox(width: 8),
                           const Text("Soon", style: TextStyle(fontSize: 12)),
                         ],
                       ),
                       Row(
                         children: [
-                          Container(width: 12, height: 12, decoration: BoxDecoration(color: Colors.red, shape: BoxShape.circle)),
+                          Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: Colors.red,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
                           const SizedBox(width: 8),
                           const Text("Expired", style: TextStyle(fontSize: 12)),
                         ],
@@ -230,14 +284,24 @@ class _CalendarScreenState extends State<CalendarScreen> {
           }
 
           // ********* Normal Month View *************
-          final selectedEvents = events[DateTime(selectedDay.year, selectedDay.month, selectedDay.day)] ?? [];
-          
+          final selectedEvents =
+              events[DateTime(
+                selectedDay.year,
+                selectedDay.month,
+                selectedDay.day,
+              )] ??
+              [];
+
           // Get only upcoming events (future dates)
           final now = DateTime.now();
-          final upcoming = events.entries
-              .where((e) => e.key.isAfter(DateTime(now.year, now.month, now.day)))
-              .toList()
-            ..sort((a, b) => a.key.compareTo(b.key));
+          final upcoming =
+              events.entries
+                  .where(
+                    (e) =>
+                        e.key.isAfter(DateTime(now.year, now.month, now.day)),
+                  )
+                  .toList()
+                ..sort((a, b) => a.key.compareTo(b.key));
 
           return Column(
             children: [
@@ -252,31 +316,46 @@ class _CalendarScreenState extends State<CalendarScreen> {
                     focusedDay = focused;
                   });
                 },
-                eventLoader: (day) => events[DateTime(day.year, day.month, day.day)] ?? [],
+                eventLoader: (day) =>
+                    events[DateTime(day.year, day.month, day.day)] ?? [],
                 calendarFormat: CalendarFormat.month,
-                availableCalendarFormats: const{CalendarFormat.month: 'Month'},
+                availableCalendarFormats: const {CalendarFormat.month: 'Month'},
               ),
               const SizedBox(height: 15),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.symmetric(horizontal: 15),
                   children: [
-                    const Text("Selected day:", style: TextStyle(fontWeight: FontWeight.bold)),
-                    ...selectedEvents.map((item) => ListTile(
-                          title: Text(item["name"]),
-                          subtitle: Text("${item["fullness"]} | Exp: ${item["expiration"]}"),
-                        )),
+                    const Text(
+                      "Selected day:",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    ...selectedEvents.map(
+                      (item) => ListTile(
+                        title: Text(item["name"]),
+                        subtitle: Text(
+                          "${item["fullness"]} | Exp: ${item["expiration"]}",
+                        ),
+                      ),
+                    ),
                     const SizedBox(height: 20),
-                    const Text("Upcoming Expirations:", style: TextStyle(fontWeight: FontWeight.bold)),
+                    const Text(
+                      "Upcoming Expirations:",
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
                     ...upcoming.take(10).expand((entry) {
-                      return entry.value.map((item) => ListTile(
-                            title: Text(item["name"]),
-                            subtitle: Text("${item["fullness"]} | Expires: ${entry.key.toString().split(' ')[0]}"),
-                          ));
-                    })
+                      return entry.value.map(
+                        (item) => ListTile(
+                          title: Text(item["name"]),
+                          subtitle: Text(
+                            "${item["fullness"]} | Expires: ${entry.key.toString().split(' ')[0]}",
+                          ),
+                        ),
+                      );
+                    }),
                   ],
                 ),
-              )
+              ),
             ],
           );
         },

@@ -5,6 +5,7 @@ import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
 import '../utils/inventory.dart';
 import '../widgets/freshtrack_chrome.dart';
+import '../widgets/link_fridge_button.dart';
 import '../widgets/sign_out_button.dart';
 import 'add_item_screen.dart';
 
@@ -112,7 +113,12 @@ class _FridgeViewState extends State<FridgeView> {
       children: [
         FreshTrackTopBar(
           hasAlerts: summary.expiringSoon > 0,
-          trailing: widget.showSignOut ? const SignOutButton() : null,
+          trailing: widget.showSignOut
+              ? const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [LinkFridgeButton(), SignOutButton()],
+                )
+              : null,
         ),
         const SizedBox(height: 16),
         _StatsRow(summary: summary),

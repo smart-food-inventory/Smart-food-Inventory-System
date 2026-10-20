@@ -11,3 +11,6 @@
 // Email/password user created in Firebase Auth for the device
 #define SECRET_FB_DEV_EMAIL   "YOUR_DEVICE_ACCOUNT_EMAIL"
 #define SECRET_FB_DEV_PASS    "YOUR_DEVICE_ACCOUNT_PASSWORD"
+// OCR server that reads expiration dates (backend/app.py, see backend/DEPLOY.md)
+#define SECRET_OCR_URL "https://YOUR-OCR-SERVER/ocr"
+#define SECRET_OCR_TOKEN ""  // same as OCR_TOKEN on the server; "" if not set

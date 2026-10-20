@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/freshtrack.dart';
+import 'account_menu.dart';
 
 /// The green rounded-square FreshTrack mark.
 class FreshTrackLogo extends StatelessWidget {
@@ -24,7 +25,7 @@ class FreshTrackLogo extends StatelessWidget {
 }
 
 /// Header shared by the signed-in screens: logo, "FreshTrack / FRIDGE",
-/// a notification bell and the household member's avatar.
+/// a notification bell and the avatar, which opens the account menu.
 ///
 /// [trailing] goes before the avatar (the sign-out button, for example).
 class FreshTrackTopBar extends StatelessWidget {
@@ -69,7 +70,7 @@ class FreshTrackTopBar extends StatelessWidget {
         _Bell(hasAlerts: hasAlerts),
         if (trailing != null) trailing!,
         const SizedBox(width: 6),
-        const FreshTrackAvatar(),
+        const AccountMenuButton(),
       ],
     );
   }

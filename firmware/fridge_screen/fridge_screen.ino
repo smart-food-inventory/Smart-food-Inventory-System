@@ -1,0 +1,2558 @@
+// =====================================================================
+//  FreshTrack fridge screen  (CrowPanel 7" ESP32-S3, 800x480)
+//
+//  Runs on its own - no PC, no display_server.py.
+//    1. Joins WiFi (on-screen picker + keyboard, remembers up to 5 networks)
+//    2. Signs in to Firebase as its own anonymous device account
+//    3. Shows a QR code until a phone links it from the FreshTrack app
+//    4. Shows that household's fridge_items, sorted by soonest expiry,
+//       and lets you mark items Eaten or change how full they are
+//
+//  Arduino IDE settings (same as before):
+//    Board: ESP32S3 Dev Module   PSRAM: OPI PSRAM   Partition: Huge APP
+//    Flash: QIO 80MHz, 4MB       CPU: 240MHz         USB CDC on boot: Disabled
+//  Libraries: LovyanGFX, ArduinoJson (v7)
+//
+//  Display, touch and WiFi-setup code comes from the EE team's
+//  crowpanel_display sketch (unchanged where marked).
+//
+//  Settings menu: tap "Settings" (top right) or hold the top-left corner 2 s.
+// =====================================================================
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <time.h>
+#include <vector>
+#include <algorithm>
+#include <LovyanGFX.hpp>
+#include <lgfx/v1/platforms/esp32s3/Panel_RGB.hpp>
+#include <lgfx/v1/platforms/esp32s3/Bus_RGB.hpp>
+
+#include "config.h"
+
+// ----------------------------------------------------------------- types
+struct Key
+{
+  char label[8];
+  int code;
+  uint8_t w;
+};
+
+struct Item
+{
+  String key;
+  String name;
+  String expiration;   // "YYYY-MM-DD", "PENDING" or empty
+  String fullness;     // e.g. "🌔 3/4"
+  String type;         // "barcode", "produce", "leftovers"
+  bool   hasDays;
+  int    days;         // days until expiry (valid when hasDays)
+};
+
+struct Hit
+{
+  int16_t x, y, w, h;
+  uint8_t kind;
+  int16_t idx;
+};
+
+struct Act
+{
+  uint8_t type;
+  char key[48];
+  char value[24];
+  char body[320];
+};
+
+// ----------------------------------------------------------------- hardware
+#define SCREEN_WIDTH  800
+#define SCREEN_HEIGHT 480
+#define TFT_BL 2
+
+#define KB_Y 260
+#define KB_H 220
+
+#define TOUCH_SDA 19
+#define TOUCH_SCL 20
+#define TOUCH_RESET_GPIO 38
+
+#define PCA9557_ADDR 0x18
+#define PCA_OUTPUT   0x01
+#define PCA_CONFIG   0x03
+
+#define GT911_ADDR    0x5D
+#define GT911_STATUS  0x814E
+#define GT911_POINT_0 0x814F
+
+// UART to the main terminal (kept alive for the next step: scans via the screen)
+HardwareSerial MainESP32Serial(2);
+#define MAIN_ESP32_RX 44
+#define MAIN_ESP32_TX 43
+String uartMessage = "";
+uint32_t lastHeartbeatReceived = 0;
+String pendingScan = "";          // barcode received from the main terminal, not handled yet
+String pendingDate = "";      // "YYYY-MM-DD" or "NONE" from the camera, not handled yet
+String pendingDateCode = "";  // barcode that date belongs to
+bool dateBusySeen = false;    // main terminal started reading a date
+bool addReadingDate = false;  // waiting for the main terminal's camera
+uint32_t dateAskedAt = 0;
+#define DATE_TIMEOUT_MS 80000UL
+
+// ----------------------------------------------------------------- colours
+// FreshTrack palette (app/lib/theme/freshtrack.dart)
+static const uint32_t C_BG         = 0xF3F5FB;
+static const uint32_t C_CARD       = 0xFFFFFF;
+static const uint32_t C_GREEN      = 0x12A45C;
+static const uint32_t C_GREEN_DARK = 0x0E7A45;
+static const uint32_t C_GREEN_SOFT = 0xE3F1EA;
+static const uint32_t C_INK        = 0x0F172A;
+static const uint32_t C_INK_SOFT   = 0x475467;
+static const uint32_t C_MUTED      = 0x7B8598;
+static const uint32_t C_MUTED_LT   = 0xAAB2C2;
+static const uint32_t C_BORDER     = 0xE3E8F2;
+static const uint32_t C_BORDER_SFT = 0xEDF0F7;
+static const uint32_t C_FIELD      = 0xF1F4FA;
+static const uint32_t C_WARN       = 0xB4541A;
+static const uint32_t C_WARN_SOFT  = 0xFCEAD8;
+static const uint32_t C_DANGER     = 0xD92D20;
+static const uint32_t C_DANGER_SFT = 0xFDE7E5;
+
+// ================================================================= display
+// (unchanged from crowpanel_display - LEAVE the timings alone)
+class LGFX : public lgfx::LGFX_Device
+{
+public:
+  lgfx::Bus_RGB _bus;
+  lgfx::Panel_RGB _panel;
+
+  LGFX()
+  {
+    auto busConfig = _bus.config();
+    busConfig.panel = &_panel;
+
+    const int8_t dataPins[16] =
+    {
+      15, 7, 6, 5, 4, 9, 46, 3,
+      8, 16, 1, 14, 21, 47, 48, 45
+    };
+    memcpy(busConfig.pin_data, dataPins, sizeof(dataPins));
+
+    busConfig.pin_henable = 41;
+    busConfig.pin_vsync = 40;
+    busConfig.pin_hsync = 39;
+    busConfig.pin_pclk = 0;
+
+    busConfig.freq_write = 14000000;
+
+    busConfig.hsync_polarity = 0;
+    busConfig.hsync_front_porch = 40;
+    busConfig.hsync_pulse_width = 48;
+    busConfig.hsync_back_porch = 40;
+
+    busConfig.vsync_polarity = 0;
+    busConfig.vsync_front_porch = 1;
+    busConfig.vsync_pulse_width = 31;
+    busConfig.vsync_back_porch = 13;
+
+    busConfig.pclk_active_neg = 1;
+    busConfig.de_idle_high = 0;
+    busConfig.pclk_idle_high = 0;
+
+    _bus.config(busConfig);
+
+    auto panelConfig = _panel.config();
+    panelConfig.memory_width = SCREEN_WIDTH;
+    panelConfig.memory_height = SCREEN_HEIGHT;
+    panelConfig.panel_width = SCREEN_WIDTH;
+    panelConfig.panel_height = SCREEN_HEIGHT;
+    _panel.config(panelConfig);
+    _panel.setBus(&_bus);
+
+    setPanel(&_panel);
+  }
+};
+
+LGFX lcd;
+LGFX_Sprite canvas(&lcd);   // full-screen back buffer in PSRAM (no flicker)
+
+// ================================================================= touch
+// (unchanged from crowpanel_display)
+uint8_t pcaOutputState = 0xFF;
+
+bool i2cWrite8(uint8_t address, uint8_t reg, uint8_t value)
+{
+  Wire.beginTransmission(address);
+  Wire.write(reg);
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+bool i2cWrite16(uint8_t address, uint16_t reg, uint8_t value)
+{
+  Wire.beginTransmission(address);
+  Wire.write((uint8_t)(reg >> 8));
+  Wire.write((uint8_t)(reg & 0xFF));
+  Wire.write(value);
+  return Wire.endTransmission() == 0;
+}
+
+bool i2cReadBlock(uint8_t address, uint16_t reg, uint8_t *buffer, uint8_t length)
+{
+  Wire.beginTransmission(address);
+  Wire.write((uint8_t)(reg >> 8));
+  Wire.write((uint8_t)(reg & 0xFF));
+  if (Wire.endTransmission(false) != 0) return false;
+
+  uint8_t received = Wire.requestFrom(address, length);
+  if (received != length) {
+    while (Wire.available()) Wire.read();
+    return false;
+  }
+  for (uint8_t i = 0; i < length; i++) buffer[i] = Wire.read();
+  return true;
+}
+
+bool pcaWriteOutput(uint8_t value)
+{
+  pcaOutputState = value;
+  return i2cWrite8(PCA9557_ADDR, PCA_OUTPUT, value);
+}
+
+bool pcaSetIO(uint8_t io, bool high)
+{
+  if (high) pcaOutputState |= (uint8_t)(1U << io);
+  else      pcaOutputState &= (uint8_t)~(1U << io);
+  return pcaWriteOutput(pcaOutputState);
+}
+
+bool pcaSetInput(uint8_t io)
+{
+  uint8_t config = 0xFC;
+  if (io == 0) config |= 0x01;
+  if (io == 1) config |= 0x02;
+  return i2cWrite8(PCA9557_ADDR, PCA_CONFIG, config);
+}
+
+bool initializeTouchHardware()
+{
+  Wire.beginTransmission(PCA9557_ADDR);
+  if (Wire.endTransmission() != 0) { Serial.println("ERROR: PCA9557 not found"); return false; }
+  if (!i2cWrite8(PCA9557_ADDR, PCA_CONFIG, 0xFC)) return false;
+  if (!pcaWriteOutput(0xFC)) return false;
+  delay(30);
+  if (!pcaSetIO(0, true)) return false;
+  delay(100);
+  if (!pcaSetInput(1)) return false;
+
+  pinMode(TOUCH_RESET_GPIO, OUTPUT);
+  digitalWrite(TOUCH_RESET_GPIO, LOW);
+  delay(30);
+  digitalWrite(TOUCH_RESET_GPIO, HIGH);
+  delay(1000);
+  return true;
+}
+
+bool gt911Present()
+{
+  Wire.beginTransmission(GT911_ADDR);
+  return Wire.endTransmission() == 0;
+}
+
+bool readTouch(uint16_t &x, uint16_t &y, uint8_t &contacts, uint8_t &status)
+{
+  uint8_t data[7];
+
+  if (!i2cReadBlock(GT911_ADDR, GT911_STATUS, &status, 1)) return false;
+
+  if ((status & 0x80) == 0) { contacts = 0; return false; }
+
+  contacts = status & 0x0F;
+  if (contacts == 0 || contacts > 5) {
+    i2cWrite16(GT911_ADDR, GT911_STATUS, 0);
+    return false;
+  }
+
+  if (!i2cReadBlock(GT911_ADDR, GT911_POINT_0, data, 7)) {
+    i2cWrite16(GT911_ADDR, GT911_STATUS, 0);
+    return false;
+  }
+
+  x = data[1] | ((uint16_t)data[2] << 8);
+  y = data[3] | ((uint16_t)data[4] << 8);
+
+  i2cWrite16(GT911_ADDR, GT911_STATUS, 0);
+
+  if (x >= SCREEN_WIDTH || y >= SCREEN_HEIGHT) return false;
+  return true;
+}
+
+bool touchNow(uint16_t &x, uint16_t &y)
+{
+  uint8_t c = 0, s = 0;
+  return readTouch(x, y, c, s);
+}
+
+// ================================================================= UART
+void handleUART()
+{
+  while (MainESP32Serial.available()) {
+    char c = MainESP32Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (uartMessage.length() > 0) {
+        if (uartMessage == "MAIN_HEARTBEAT" || uartMessage == "ACK") {
+          lastHeartbeatReceived = millis();
+        } else if (uartMessage == "DATE_BUSY") {
+          lastHeartbeatReceived = millis();
+          dateBusySeen = true;
+        } else if (uartMessage.startsWith("DATE:")) {
+          int sep = uartMessage.indexOf(':', 5);
+          if (sep > 0) {
+            pendingDateCode = uartMessage.substring(5, sep);
+            pendingDate = uartMessage.substring(sep + 1);
+            pendingDate.trim();
+          }
+          lastHeartbeatReceived = millis();
+        } else if (uartMessage.startsWith("SCAN:")) {
+          String code = uartMessage.substring(5);
+          code.trim();
+          bool digits = code.length() >= 6 && code.length() <= 14;
+          for (unsigned i = 0; i < code.length() && digits; i++) digits = isDigit(code[i]);
+          if (digits) {
+            pendingScan = code;
+            lastHeartbeatReceived = millis();
+            MainESP32Serial.println("SCAN_OK");
+          }
+        }
+        uartMessage = "";
+      }
+    } else if (c >= 32 && c <= 126) {
+      uartMessage += c;
+      if (uartMessage.length() > 100) uartMessage = "";
+    }
+  }
+}
+
+// ================================================================= shared state
+// The network task (core 0) owns Firebase; the UI (loop, core 1) owns the screen.
+// They only share the variables below.
+enum NetState : uint8_t {
+  NS_STARTING = 0,   // nothing yet
+  NS_NO_WIFI,        // WiFi down
+  NS_AUTH_ERROR,     // could not sign in (netMessage says why)
+  NS_UNLINKED,       // signed in, waiting for the app to link this fridge
+  NS_LINKED          // showing a household's items
+};
+
+#define ACT_DELETE   1
+#define ACT_FULLNESS 2
+#define ACT_UNLINK   3
+#define ACT_ADD      4
+#define ACT_LOOKUP   5
+
+volatile NetState netState = NS_STARTING;
+volatile bool     netPaused = false;
+volatile bool     netIdle   = false;
+volatile uint32_t dataVersion = 0;     // bumps whenever items or state change
+volatile uint32_t lastSyncMs = 0;
+volatile bool     lastSyncOk = false;
+
+SemaphoreHandle_t dataMutex;
+QueueHandle_t     actQueue;
+
+String deviceUid = "";                 // this screen's anonymous Firebase uid
+String ownerUid  = "";                 // the household it is linked to
+String netMessage = "";
+std::vector<Item> sharedItems;         // guarded by dataMutex
+String lookupCode = "";                // barcode of the last product lookup (guarded)
+String lookupName = "";                // "" = not found
+bool   lookupDone = false;
+String addError = "";                  // last "could not save" message (guarded)
+
+Preferences prefs;
+
+void bumpVersion() { dataVersion = dataVersion + 1; }
+
+void setNetState(NetState s, const String &msg = "")
+{
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  bool changed = (netState != s) || (netMessage != msg);
+  netState = s;
+  netMessage = msg;
+  xSemaphoreGive(dataMutex);
+  if (changed) bumpVersion();
+}
+
+void postAct(uint8_t type, const String &key, const String &value, const String &body = "")
+{
+  static Act a;                       // big: keep it off the stack
+  memset(&a, 0, sizeof(a));
+  a.type = type;
+  strncpy(a.key, key.c_str(), sizeof(a.key) - 1);
+  strncpy(a.value, value.c_str(), sizeof(a.value) - 1);
+  strncpy(a.body, body.c_str(), sizeof(a.body) - 1);
+  xQueueSend(actQueue, &a, 0);
+}
+
+// ================================================================= dates
+long daysFromCivil(int y, unsigned m, unsigned d)
+{
+  y -= m <= 2;
+  const long era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + (long)doe - 719468;
+}
+
+// inverse of daysFromCivil
+void civilFromDays(long z, int &y, unsigned &m, unsigned &d)
+{
+  z += 719468;
+  const long era = (z >= 0 ? z : z - 146096) / 146097;
+  const unsigned doe = (unsigned)(z - era * 146097);
+  const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  y = (int)yoe + era * 400;
+  const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const unsigned mp = (5 * doy + 2) / 153;
+  d = doy - (153 * mp + 2) / 5 + 1;
+  m = mp < 10 ? mp + 3 : mp - 9;
+  y += (m <= 2);
+}
+
+bool clockReady()
+{
+  time_t now = time(nullptr);
+  struct tm t;
+  localtime_r(&now, &t);
+  return t.tm_year + 1900 >= 2024;
+}
+
+long todayDayNumber()
+{
+  time_t now = time(nullptr);
+  struct tm t;
+  localtime_r(&now, &t);
+  return daysFromCivil(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+}
+
+// Same rules as the app's daysUntilExpiry(): "YYYY-MM-DD", anything else is unknown.
+bool daysUntil(const String &iso, int &days)
+{
+  if (iso.length() < 10) return false;
+  for (int i = 0; i < 10; i++) {
+    char c = iso[i];
+    if (i == 4 || i == 7) { if (c != '-') return false; }
+    else if (c < '0' || c > '9') return false;
+  }
+  int y = iso.substring(0, 4).toInt();
+  int m = iso.substring(5, 7).toInt();
+  int d = iso.substring(8, 10).toInt();
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  if (!clockReady()) return false;
+  days = (int)(daysFromCivil(y, m, d) - todayDayNumber());
+  return true;
+}
+
+// ---- wording copied from app/lib/utils/inventory.dart and expiry.dart ----
+String pillText(const Item &it)
+{
+  if (!it.hasDays) return "No date";
+  if (it.days < 0) return "Expired";
+  if (it.days == 0) return "Today!";
+  if (it.days == 1) return "Tomorrow";
+  return String(it.days) + " days";
+}
+
+String expiryLabel(const Item &it)
+{
+  if (!it.hasDays) return "Needs date";
+  if (it.days < 0) return "Expired";
+  if (it.days == 0) return "Expires today";
+  if (it.days == 1) return "Expires in 1 day";
+  return "Expires in " + String(it.days) + " days";
+}
+
+// "YYYY-MM-DD" for today + offset days
+String isoInDays(int offset)
+{
+  int y; unsigned m, d;
+  civilFromDays(todayDayNumber() + offset, y, m, d);
+  char buf[12];
+  snprintf(buf, sizeof(buf), "%04d-%02u-%02u", y, m, d);
+  return String(buf);
+}
+
+// "Sat, Oct 17" for today + offset days
+String prettyInDays(int offset)
+{
+  static const char *DAYS[] = {"Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"};   // day 0 = 1970-01-01 (Thu)
+  static const char *MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  long n = todayDayNumber() + offset;
+  int y; unsigned m, d;
+  civilFromDays(n, y, m, d);
+  long wd = ((n % 7) + 7) % 7;
+  return String(DAYS[wd]) + ", " + MONTHS[m - 1] + " " + String((int)d);
+}
+
+bool needsAttention(const Item &it)
+{
+  return !it.hasDays || it.days <= EXPIRING_SOON_DAYS;
+}
+
+void statusColors(const Item &it, uint32_t &fg, uint32_t &bg)
+{
+  if (!it.hasDays)                       { fg = C_MUTED;      bg = C_BORDER_SFT; }
+  else if (it.days <= 0)                 { fg = C_DANGER;     bg = C_DANGER_SFT; }
+  else if (it.days <= EXPIRING_SOON_DAYS){ fg = C_WARN;       bg = C_WARN_SOFT;  }
+  else                                   { fg = C_GREEN_DARK; bg = C_GREEN_SOFT; }
+}
+
+String typeLabel(const String &type)
+{
+  if (type == "produce")   return "Produce";
+  if (type == "leftovers") return "Leftovers";
+  if (type == "barcode")   return "Packaged";
+  return "Item";
+}
+
+// "🌔 3/4" -> "3/4"
+String fullnessText(const String &f)
+{
+  int sp = f.indexOf(' ');
+  return sp >= 0 ? f.substring(sp + 1) : f;
+}
+
+float fullnessLevel(const String &f)
+{
+  if (f.indexOf("3/4") >= 0) return 0.75f;
+  if (f.indexOf("1/2") >= 0) return 0.5f;
+  if (f.indexOf("1/4") >= 0) return 0.25f;
+  if (f.indexOf("Empty") >= 0 || f.indexOf("Expired") >= 0) return 0.05f;
+  return 1.0f;
+}
+
+// Same five values the app stores (app/lib/screens/fridge_screen.dart).
+const char *FULLNESS_VALUES[5] = {"\xF0\x9F\x8C\x95 Full", "\xF0\x9F\x8C\x94 3/4", "\xF0\x9F\x8C\x93 1/2", "\xF0\x9F\x8C\x92 1/4", "\xF0\x9F\x8C\x91 Empty"};
+const char *FULLNESS_LABELS[5] = {"Full", "3/4", "1/2", "1/4", "Empty"};
+
+void computeDays(std::vector<Item> &items)
+{
+  for (auto &it : items) it.hasDays = daysUntil(it.expiration, it.days);
+}
+
+// Soonest first, unknown dates last, then by name (app: sortBySoonest).
+void sortBySoonest(std::vector<Item> &items)
+{
+  std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) {
+    long ka = a.hasDays ? a.days : (1L << 30);
+    long kb = b.hasDays ? b.days : (1L << 30);
+    if (ka != kb) return ka < kb;
+    String na = a.name; na.toLowerCase();
+    String nb = b.name; nb.toLowerCase();
+    return na < nb;
+  });
+}
+
+// ================================================================= Firebase (network task only)
+WiFiClientSecure dbClient;
+HTTPClient dbHttp;
+bool dbClientReady = false;
+int  lastDbCode = 0;
+
+String idToken = "";
+String refreshToken = "";
+uint32_t idTokenTime = 0;
+
+void saveAuth()
+{
+  prefs.begin("fb", false);
+  prefs.putString("rt", refreshToken);
+  prefs.putString("uid", deviceUid);
+  prefs.end();
+}
+
+void loadAuth()
+{
+  prefs.begin("fb", true);
+  refreshToken = prefs.getString("rt", "");
+  deviceUid = prefs.getString("uid", "");
+  prefs.end();
+}
+
+void wipeAuth()
+{
+  prefs.begin("fb", false);
+  prefs.remove("rt");
+  prefs.remove("uid");
+  prefs.end();
+  refreshToken = "";
+  idToken = "";
+  deviceUid = "";
+}
+
+// POST to a Google auth endpoint. Returns the HTTP code (<=0 on network error).
+int authPost(const String &url, const String &body, const char *contentType, String &resp)
+{
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient h;
+  if (!h.begin(c, url)) return -1;
+  h.setTimeout(10000);
+  h.addHeader("Content-Type", contentType);
+  int code = h.POST(body);
+  resp = (code > 0) ? h.getString() : "";
+  h.end();
+  return code;
+}
+
+String jsonErrorMessage(const String &resp)
+{
+  JsonDocument d;
+  if (deserializeJson(d, resp)) return "";
+  const char *m = d["error"]["message"] | "";
+  return String(m);
+}
+
+// Creates a brand-new anonymous device account.
+// 1 = ok, 0 = network problem (retry), -1 = Firebase refused (message set)
+int signUpAnonymous()
+{
+  String resp;
+  int code = authPost(String("https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=") + FB_API_KEY,
+                      "{\"returnSecureToken\":true}", "application/json", resp);
+  if (code <= 0) return 0;
+  if (code != 200) {
+    String err = jsonErrorMessage(resp);
+    Serial.printf("[AUTH] signUp HTTP %d %s\n", code, err.c_str());
+    if (err == "ADMIN_ONLY_OPERATION" || err.startsWith("OPERATION_NOT_ALLOWED"))
+      setNetState(NS_AUTH_ERROR, "Turn on Anonymous sign-in in the Firebase console");
+    else
+      setNetState(NS_AUTH_ERROR, "Firebase sign-in failed: " + (err.length() ? err : String(code)));
+    return -1;
+  }
+  JsonDocument d;
+  if (deserializeJson(d, resp)) return 0;
+  idToken      = (const char *)(d["idToken"] | "");
+  refreshToken = (const char *)(d["refreshToken"] | "");
+  deviceUid    = (const char *)(d["localId"] | "");
+  if (!idToken.length() || !refreshToken.length() || !deviceUid.length()) return 0;
+  idTokenTime = millis();
+  saveAuth();
+  Serial.printf("[AUTH] new device account %s\n", deviceUid.c_str());
+  return 1;
+}
+
+// Swaps the saved refresh token for a fresh id token.
+// 1 = ok, 0 = network problem, -1 = token no longer valid
+int refreshIdToken()
+{
+  String resp;
+  int code = authPost(String("https://securetoken.googleapis.com/v1/token?key=") + FB_API_KEY,
+                      "grant_type=refresh_token&refresh_token=" + refreshToken,
+                      "application/x-www-form-urlencoded", resp);
+  if (code <= 0) return 0;
+  if (code != 200) {
+    String err = jsonErrorMessage(resp);
+    Serial.printf("[AUTH] refresh HTTP %d %s\n", code, err.c_str());
+    if (code == 400 || code == 401 || code == 403) return -1;
+    return 0;
+  }
+  JsonDocument d;
+  if (deserializeJson(d, resp)) return 0;
+  idToken = (const char *)(d["id_token"] | "");
+  String rt = (const char *)(d["refresh_token"] | "");
+  String uid = (const char *)(d["user_id"] | "");
+  if (!idToken.length()) return 0;
+  if (rt.length() && rt != refreshToken) { refreshToken = rt; saveAuth(); }
+  if (uid.length() && uid != deviceUid)  { deviceUid = uid;   saveAuth(); }
+  idTokenTime = millis();
+  return 1;
+}
+
+// Makes sure we hold a valid id token (refreshes every 50 min).
+bool ensureSignedIn()
+{
+  if (idToken.length() && millis() - idTokenTime < 50UL * 60UL * 1000UL) return true;
+
+  if (refreshToken.length()) {
+    int r = refreshIdToken();
+    if (r == 1) return true;
+    if (r == 0) return false;
+    Serial.println("[AUTH] saved device account is gone - creating a new one");
+    wipeAuth();
+  }
+  return signUpAnonymous() == 1;
+}
+
+// One request to the Realtime Database. path like "/users/x/fridge_items".
+int dbRequest(const char *method, const String &path, const String &body, String *out)
+{
+  if (!dbClientReady) { dbClient.setInsecure(); dbClientReady = true; }
+  String url = String(FB_DB_URL) + path + ".json?auth=" + idToken;
+  if (!dbHttp.begin(dbClient, url)) return -2;
+  dbHttp.setReuse(true);
+  dbHttp.setTimeout(8000);
+  if (body.length()) dbHttp.addHeader("Content-Type", "application/json");
+  int code = dbHttp.sendRequest(method, body);
+  lastDbCode = code;
+  String resp = (code > 0) ? dbHttp.getString() : "";
+  dbHttp.end();
+  if (out) *out = resp;
+  if (code == 401) idToken = "";          // expired or not allowed: refresh next time
+  return code;
+}
+
+// Is this screen linked? Reads devices/<me>/owner. 1 = yes, 0 = no, -1 = error
+int readOwner(String &owner)
+{
+  String resp;
+  int code = dbRequest("GET", "/devices/" + deviceUid + "/owner", "", &resp);
+  if (code != 200) return -1;
+  resp.trim();
+  if (resp == "null" || resp.length() < 3) { owner = ""; return 0; }
+  JsonDocument d;
+  if (deserializeJson(d, resp)) return -1;
+  owner = (const char *)(d.as<const char *>() ? d.as<const char *>() : "");
+  return owner.length() ? 1 : 0;
+}
+
+// Loads users/<owner>/fridge_items. Returns HTTP code.
+int fetchItems()
+{
+  String resp;
+  int code = dbRequest("GET", "/users/" + ownerUid + "/fridge_items", "", &resp);
+  if (code != 200) return code;
+
+  JsonDocument d;
+  if (deserializeJson(d, resp)) return -3;
+
+  std::vector<Item> items;
+  if (d.is<JsonObject>()) {
+    for (JsonPair kv : d.as<JsonObject>()) {
+      if (!kv.value().is<JsonObject>()) continue;
+      JsonObject o = kv.value().as<JsonObject>();
+      Item it;
+      it.key        = kv.key().c_str();
+      it.name       = (const char *)(o["name"] | "");
+      if (!it.name.length()) it.name = "Unnamed item";
+      it.expiration = o["expiration"].is<const char *>() ? (const char *)o["expiration"] : "";
+      it.fullness   = (const char *)(o["fullness"] | "");
+      if (!it.fullness.length()) it.fullness = FULLNESS_VALUES[0];
+      it.type       = (const char *)(o["type"] | "");
+      it.hasDays    = false;
+      it.days       = 0;
+      items.push_back(it);
+    }
+  }
+
+  // Only wake the UI when something actually changed.
+  bool same = false;
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  if (items.size() == sharedItems.size()) {
+    same = true;
+    for (size_t i = 0; i < items.size() && same; i++) {
+      const Item &a = items[i], &b = sharedItems[i];
+      same = a.key == b.key && a.name == b.name && a.expiration == b.expiration &&
+             a.fullness == b.fullness && a.type == b.type;
+    }
+  }
+  if (!same) sharedItems = items;
+  xSemaphoreGive(dataMutex);
+  if (!same) bumpVersion();
+  return 200;
+}
+
+// Open Food Facts, same source as the app (app/lib/services/product_lookup.dart).
+void lookupProduct(const String &code)
+{
+  String name = "";
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient h;
+  String url = "https://world.openfoodfacts.org/api/v2/product/" + code + "?fields=product_name,brands";
+  if (h.begin(c, url)) {
+    h.setTimeout(8000);
+    h.setUserAgent("FreshTrack-FridgeScreen/1.0 (senior design project)");
+    int code2 = h.GET();
+    if (code2 == 200) {
+      JsonDocument d;
+      if (!deserializeJson(d, h.getStream())) {
+        if ((int)(d["status"] | 0) == 1) {
+          name = (const char *)(d["product"]["product_name"] | "");
+          name.trim();
+          if (!name.length()) { name = (const char *)(d["product"]["brands"] | ""); name.trim(); }
+        }
+      }
+    }
+    Serial.printf("[OFF] %s -> %d '%s'\n", code.c_str(), code2, name.c_str());
+    h.end();
+  }
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  lookupCode = code;
+  lookupName = name;
+  lookupDone = true;
+  xSemaphoreGive(dataMutex);
+  bumpVersion();
+}
+
+void doAction(const Act &a)
+{
+  if (a.type == ACT_LOOKUP) { lookupProduct(a.key); return; }
+  if (!ownerUid.length() && a.type != ACT_UNLINK) return;
+  String base = "/users/" + ownerUid + "/fridge_items/" + String(a.key);
+  int code = 0;
+  if (a.type == ACT_DELETE) {
+    code = dbRequest("DELETE", base, "", nullptr);
+  } else if (a.type == ACT_FULLNESS) {
+    JsonDocument d;
+    d["fullness"] = a.value;
+    String body;
+    serializeJson(d, body);
+    code = dbRequest("PATCH", base, body, nullptr);
+  } else if (a.type == ACT_ADD) {
+    code = dbRequest("POST", "/users/" + ownerUid + "/fridge_items", a.body, nullptr);
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    addError = (code == 200) ? "" : "Could not save. Check your connection and try again";
+    xSemaphoreGive(dataMutex);
+  } else if (a.type == ACT_UNLINK) {
+    if (ownerUid.length()) dbRequest("DELETE", "/users/" + ownerUid + "/devices/" + deviceUid, "", nullptr);
+    code = dbRequest("DELETE", "/devices/" + deviceUid + "/owner", "", nullptr);
+    if (code == 200) {
+      ownerUid = "";
+      xSemaphoreTake(dataMutex, portMAX_DELAY);
+      sharedItems.clear();
+      xSemaphoreGive(dataMutex);
+      setNetState(NS_UNLINKED);
+    }
+  }
+  Serial.printf("[DB] action %d %s -> %d\n", a.type, a.key, code);
+}
+
+void netTask(void *)
+{
+  uint32_t lastPoll = 0, lastOwnerCheck = 0, lastAuthTry = 0;
+  bool authBackoff = false;
+  int  denied = 0;          // 401s in a row after a fresh token = rules say no
+
+  for (;;) {
+    if (netPaused) { netIdle = true; vTaskDelay(pdMS_TO_TICKS(50)); continue; }
+    netIdle = false;
+
+    if (WiFi.status() != WL_CONNECTED) {
+      if (netState != NS_NO_WIFI) setNetState(NS_NO_WIFI);
+      lastSyncOk = false;
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+
+    // --- signed in? ---
+    if (!idToken.length() || millis() - idTokenTime > 50UL * 60UL * 1000UL) {
+      if (authBackoff && millis() - lastAuthTry < 15000) { vTaskDelay(pdMS_TO_TICKS(200)); continue; }
+      lastAuthTry = millis();
+      if (!ensureSignedIn()) {
+        authBackoff = true;
+        if (netState != NS_AUTH_ERROR) setNetState(NS_STARTING, "Connecting to Firebase...");
+        continue;
+      }
+      authBackoff = false;
+      lastOwnerCheck = 0;                  // re-check the link with the new token
+    }
+
+    // --- queued taps (Eaten, fullness, unlink) ---
+    static Act a;
+    bool acted = false;
+    while (xQueueReceive(actQueue, &a, 0) == pdTRUE) { doAction(a); acted = true; }
+    if (acted) lastPoll = 0;               // show the change right away
+
+    // --- linked to a household? ---
+    uint32_t ownerEvery = (netState == NS_LINKED) ? OWNER_RECHECK_MS : LINK_CHECK_MS;
+    if (lastOwnerCheck == 0 || millis() - lastOwnerCheck > ownerEvery) {
+      lastOwnerCheck = millis();
+      String owner;
+      int r = readOwner(owner);
+      if (r == 1) {
+        if (owner != ownerUid) {
+          ownerUid = owner;
+          prefs.begin("fb", false); prefs.putString("owner", ownerUid); prefs.end();
+          lastPoll = 0;
+        }
+        if (netState != NS_LINKED) setNetState(NS_LINKED);
+      } else if (r == 0) {
+        ownerUid = "";
+        if (netState != NS_UNLINKED) {
+          xSemaphoreTake(dataMutex, portMAX_DELAY); sharedItems.clear(); xSemaphoreGive(dataMutex);
+          setNetState(NS_UNLINKED);
+        }
+      } else if (lastDbCode == 401) {
+        if (++denied >= 2) {
+          // A fresh token was refused too: the database rules don't allow devices yet.
+          setNetState(NS_AUTH_ERROR, "The database refused this screen. Publish the new database.rules.json (devices section), then wait a moment.");
+          denied = 0;
+          vTaskDelay(pdMS_TO_TICKS(15000));
+        }
+        lastOwnerCheck = 0;
+        continue;                          // refresh the token, then try again
+      }
+      if (r >= 0) denied = 0;
+    }
+
+    // --- items ---
+    if (netState == NS_LINKED && (lastPoll == 0 || millis() - lastPoll > POLL_MS)) {
+      lastPoll = millis();
+      int code = fetchItems();
+      bool ok = (code == 200);
+      if (ok) lastSyncMs = millis();
+      else {
+        Serial.printf("[DB] items -> %d\n", code);
+        if (code == 401) lastOwnerCheck = 0;   // maybe unlinked from the app
+      }
+      if (ok != lastSyncOk) { lastSyncOk = ok; bumpVersion(); }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+void pauseNet()
+{
+  netPaused = true;
+  uint32_t t = millis();
+  while (!netIdle && millis() - t < 15000) delay(20);
+}
+
+// ================================================================= WiFi setup screens
+// (from crowpanel_display, restyled to the FreshTrack colours)
+const char *KB_ROWS[3][3] = {
+  {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
+  {"QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"},
+  {"1234567890", "-/:;()$&@",  "_.,?!'\"#"}
+};
+int kbLayer = 0;
+
+int buildRow(int r, Key *k)
+{
+  int n = 0;
+  if (r < 2) {
+    for (const char *s = KB_ROWS[kbLayer][r]; *s; s++) {
+      k[n].label[0] = *s; k[n].label[1] = 0; k[n].code = *s; k[n].w = 10; n++;
+    }
+  } else if (r == 2) {
+    strcpy(k[n].label, kbLayer == 2 ? "abc" : "SHIFT");
+    k[n].code = (kbLayer == 2) ? 1001 : 1000; k[n].w = 15; n++;
+    for (const char *s = KB_ROWS[kbLayer][2]; *s; s++) {
+      k[n].label[0] = *s; k[n].label[1] = 0; k[n].code = *s; k[n].w = 10; n++;
+    }
+    strcpy(k[n].label, "DEL"); k[n].code = 8; k[n].w = 15; n++;
+  } else {
+    strcpy(k[n].label, kbLayer == 2 ? "abc" : "123"); k[n].code = 1001; k[n].w = 15; n++;
+    strcpy(k[n].label, ",");     k[n].code = ',';  k[n].w = 10; n++;
+    strcpy(k[n].label, "SPACE"); k[n].code = ' ';  k[n].w = 40; n++;
+    strcpy(k[n].label, ".");     k[n].code = '.';  k[n].w = 10; n++;
+    strcpy(k[n].label, "GO");    k[n].code = 13;   k[n].w = 15; n++;
+    strcpy(k[n].label, "HIDE");  k[n].code = 27;   k[n].w = 15; n++;
+  }
+  return n;
+}
+
+void drawKeyboard()
+{
+  lcd.fillRect(0, KB_Y, SCREEN_WIDTH, KB_H, (uint32_t)0x1C1C1C);
+  lcd.setFont(&fonts::Font4);
+  lcd.setTextSize(1);
+  lcd.setTextDatum(textdatum_t::top_left);
+
+  for (int r = 0; r < 4; r++) {
+    Key ks[12];
+    int n = buildRow(r, ks);
+    int total = 0;
+    for (int i = 0; i < n; i++) total += ks[i].w;
+
+    int acc = 0;
+    int y0 = KB_Y + 4 + r * 55;
+    for (int i = 0; i < n; i++) {
+      int x0 = 4 + acc * 792 / total;
+      int x1 = 4 + (acc + ks[i].w) * 792 / total;
+      acc += ks[i].w;
+
+      bool special = ks[i].code >= 1000 || ks[i].code == 8 || ks[i].code == 13 || ks[i].code == 27;
+      uint32_t color = special ? (uint32_t)0x4A4A7A : (uint32_t)0x404040;
+
+      lcd.fillRoundRect(x0 + 2, y0, x1 - x0 - 4, 51, 6, color);
+      lcd.setTextColor((uint32_t)0xFFFFFF, color);
+      int tw = lcd.textWidth(ks[i].label);
+      int th = lcd.fontHeight();
+      lcd.drawString(ks[i].label, x0 + (x1 - x0 - tw) / 2, y0 + (51 - th) / 2);
+    }
+  }
+}
+
+int keyAt(uint16_t x, uint16_t y)
+{
+  if (y < KB_Y + 4) return 0;
+  int r = (y - KB_Y - 4) / 55;
+  if (r < 0 || r > 3) return 0;
+
+  Key ks[12];
+  int n = buildRow(r, ks);
+  int total = 0;
+  for (int i = 0; i < n; i++) total += ks[i].w;
+
+  int acc = 0;
+  for (int i = 0; i < n; i++) {
+    int x0 = 4 + acc * 792 / total;
+    int x1 = 4 + (acc + ks[i].w) * 792 / total;
+    acc += ks[i].w;
+    if (x >= x0 && x < x1) return ks[i].code;
+  }
+  return 0;
+}
+
+#define MAX_SAVED 5
+#define MAX_SCAN  16
+
+String savedSsid[MAX_SAVED];
+String savedPass[MAX_SAVED];
+int    savedN = 0;
+
+String scanSsid[MAX_SCAN];
+int    scanRssi[MAX_SCAN];
+bool   scanOpen[MAX_SCAN];
+int    scanN = 0;
+
+void loadNets()
+{
+  prefs.begin("wifi", false);
+  savedN = prefs.getUChar("n", 0);
+  if (savedN > MAX_SAVED) savedN = MAX_SAVED;
+  for (int i = 0; i < savedN; i++) {
+    savedSsid[i] = prefs.getString((String("s") + i).c_str(), "");
+    savedPass[i] = prefs.getString((String("p") + i).c_str(), "");
+  }
+  prefs.end();
+}
+
+void saveNets()
+{
+  prefs.begin("wifi", false);
+  prefs.putUChar("n", savedN);
+  for (int i = 0; i < savedN; i++) {
+    prefs.putString((String("s") + i).c_str(), savedSsid[i]);
+    prefs.putString((String("p") + i).c_str(), savedPass[i]);
+  }
+  prefs.end();
+}
+
+void rememberNet(const String &ssid, const String &pass)
+{
+  int idx = -1;
+  for (int i = 0; i < savedN; i++) if (savedSsid[i] == ssid) idx = i;
+  if (idx < 0) {
+    if (savedN < MAX_SAVED) savedN++;
+    idx = savedN - 1;
+  }
+  for (int i = idx; i > 0; i--) {
+    savedSsid[i] = savedSsid[i - 1];
+    savedPass[i] = savedPass[i - 1];
+  }
+  savedSsid[0] = ssid;
+  savedPass[0] = pass;
+  saveNets();
+}
+
+// Wait for one tap (finger down, then up). timeoutMs = 0 means wait forever.
+bool waitTap(int &tx, int &ty, uint32_t timeoutMs)
+{
+  uint32_t start = millis();
+  bool isDown = false;
+  uint32_t lastSeen = 0;
+  uint16_t x = 0, y = 0;
+  int fx = 0, fy = 0;
+  while (true) {
+    if (touchNow(x, y)) {
+      lastSeen = millis();
+      if (!isDown) { isDown = true; fx = x; fy = y; }
+    } else if (isDown && millis() - lastSeen > 80) {
+      tx = fx;
+      ty = fy;
+      return true;
+    }
+    if (timeoutMs && millis() - start > timeoutMs) return false;
+    handleUART();
+    delay(5);
+  }
+}
+
+bool inRect(int x, int y, int rx, int ry, int rw, int rh)
+{
+  return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+void drawBtn(int x, int y, int w, int h, const char *label, uint32_t color, uint32_t text = (uint32_t)0xFFFFFF)
+{
+  lcd.fillSmoothRoundRect(x, y, w, h, 12, color);
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.setTextColor(text);
+  lcd.setTextDatum(textdatum_t::middle_center);
+  lcd.drawString(label, x + w / 2, y + h / 2);
+  lcd.setTextDatum(textdatum_t::top_left);
+}
+
+void showMessage(const char *msg)
+{
+  lcd.fillScreen(C_BG);
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.setTextColor(C_INK);
+  lcd.setTextDatum(textdatum_t::middle_center);
+  lcd.drawString(msg, SCREEN_WIDTH / 2, SCREEN_HEIGHT / 2);
+  lcd.setTextDatum(textdatum_t::top_left);
+}
+
+void drawLogo(LovyanGFX &g, int x, int y, int size)
+{
+  g.fillSmoothRoundRect(x, y, size, size, size / 4, C_GREEN);
+  // a little leaf
+  int cx = x + size / 2, cy = y + size / 2;
+  g.fillEllipse(cx, cy, size / 5, size / 3, (uint32_t)0xFFFFFF);
+  g.drawLine(cx, cy - size / 3 + 2, cx, cy + size / 3, C_GREEN);
+}
+
+void splash(const char *l1, const char *l2)
+{
+  lcd.fillScreen(C_BG);
+  drawLogo(lcd, 30, 120, 56);
+  lcd.setTextDatum(textdatum_t::middle_left);
+  lcd.setFont(&fonts::FreeSansBold18pt7b);
+  lcd.setTextColor(C_INK);
+  lcd.drawString("FreshTrack", 100, 150);
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.drawString(l1, 30, 230);
+  lcd.setFont(&fonts::FreeSans12pt7b);
+  lcd.setTextColor(C_MUTED);
+  lcd.drawString(l2, 30, 270);
+  lcd.setTextDatum(textdatum_t::top_left);
+}
+
+void drawField(const String &value, bool show)
+{
+  lcd.fillSmoothRoundRect(20, 60, 630, 70, 12, C_CARD);
+  String disp = "";
+  if (show) disp = value;
+  else for (unsigned i = 0; i < value.length(); i++) disp += '*';
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  while (disp.length() > 1 && lcd.textWidth((disp + "_").c_str()) > 590) disp.remove(0, 1);
+  lcd.setTextColor(C_INK);
+  lcd.setTextDatum(textdatum_t::middle_left);
+  lcd.drawString((disp + "_").c_str(), 34, 95);
+  lcd.setTextDatum(textdatum_t::top_left);
+}
+
+// Full-screen text entry with the on-screen keyboard. GO = OK, HIDE = cancel.
+bool textInput(const char *title, String &value, bool secret, int startLayer)
+{
+  bool show = !secret;
+  kbLayer = startLayer;
+
+  lcd.fillScreen(C_BG);
+  lcd.setFont(&fonts::FreeSansBold12pt7b);
+  lcd.setTextColor(C_INK);
+  lcd.setTextDatum(textdatum_t::top_left);
+  lcd.drawString(title, 20, 20);
+  lcd.setFont(&fonts::FreeSans9pt7b);
+  lcd.setTextColor(C_MUTED);
+  lcd.drawString("GO = OK          HIDE = back", 20, 200);
+  if (secret) drawBtn(660, 60, 120, 70, "Show", C_INK_SOFT);
+  drawKeyboard();
+  drawField(value, show);
+
+  while (true) {
+    int tx, ty;
+    waitTap(tx, ty, 0);
+    if (secret && inRect(tx, ty, 660, 60, 120, 70)) {
+      show = !show;
+      drawBtn(660, 60, 120, 70, show ? "Hide" : "Show", C_INK_SOFT);
+      drawField(value, show);
+      continue;
+    }
+    if (ty >= KB_Y) {
+      int code = keyAt(tx, ty);
+      if (code == 0) continue;
+      if (code == 1000) { kbLayer = (kbLayer == 1) ? 0 : 1; drawKeyboard(); continue; }
+      if (code == 1001) { kbLayer = (kbLayer == 2) ? 0 : 2; drawKeyboard(); continue; }
+      if (code == 13) { kbLayer = 0; return true; }
+      if (code == 27) { kbLayer = 0; return false; }
+      if (code == 8) {
+        if (value.length()) value.remove(value.length() - 1);
+      } else if (value.length() < 63) {
+        value += (char)code;
+      }
+      if (kbLayer == 1 && code >= 'A' && code <= 'Z') { kbLayer = 0; drawKeyboard(); }
+      drawField(value, show);
+    }
+  }
+}
+
+void scanNets()
+{
+  showMessage("Scanning for WiFi networks...");
+  WiFi.mode(WIFI_STA);
+  int n = WiFi.scanNetworks();
+  scanN = 0;
+  for (int i = 0; i < n && scanN < MAX_SCAN; i++) {
+    String s = WiFi.SSID(i);
+    if (s.length() == 0) continue;
+    bool dup = false;
+    for (int j = 0; j < scanN; j++) if (scanSsid[j] == s) dup = true;
+    if (dup) continue;
+    scanSsid[scanN] = s;
+    scanRssi[scanN] = WiFi.RSSI(i);
+    scanOpen[scanN] = (WiFi.encryptionType(i) == WIFI_AUTH_OPEN);
+    scanN++;
+  }
+  WiFi.scanDelete();
+}
+
+// returns: index of the chosen network, -1 = type the name, -2 = back, -3 = rescan
+int pickNetwork(bool allowCancel)
+{
+  int page = 0;
+  const int perPage = 5;
+  while (true) {
+    lcd.fillScreen(C_BG);
+    lcd.setFont(&fonts::FreeSansBold12pt7b);
+    lcd.setTextColor(C_INK);
+    lcd.setTextDatum(textdatum_t::top_left);
+    lcd.drawString("Choose a WiFi network", 20, 16);
+
+    for (int i = 0; i < perPage; i++) {
+      int idx = page * perPage + i;
+      if (idx >= scanN) break;
+      int y = 60 + i * 60;
+      lcd.fillSmoothRoundRect(20, y, 760, 52, 12, C_CARD);
+      lcd.setTextDatum(textdatum_t::middle_left);
+      lcd.setFont(&fonts::FreeSansBold12pt7b);
+      lcd.setTextColor(C_INK);
+      lcd.drawString(scanSsid[idx].c_str(), 36, y + 26);
+      char info[32];
+      snprintf(info, sizeof(info), "%s  %ddBm", scanOpen[idx] ? "open" : "locked", scanRssi[idx]);
+      lcd.setFont(&fonts::FreeSans9pt7b);
+      lcd.setTextColor(C_MUTED);
+      lcd.drawString(info, 600, y + 26);
+    }
+    lcd.setTextDatum(textdatum_t::top_left);
+    if (scanN == 0) {
+      lcd.setFont(&fonts::FreeSans12pt7b);
+      lcd.setTextColor(C_MUTED);
+      lcd.drawString("No networks found - try Rescan", 36, 120);
+    }
+
+    drawBtn(20, 400, 70, 60, "<", C_INK_SOFT);
+    drawBtn(100, 400, 70, 60, ">", C_INK_SOFT);
+    drawBtn(190, 400, 190, 60, "Type name", C_INK_SOFT);
+    drawBtn(390, 400, 150, 60, "Rescan", C_GREEN);
+    if (allowCancel) drawBtn(550, 400, 230, 60, "Back", C_MUTED);
+
+    int tx, ty;
+    waitTap(tx, ty, 0);
+
+    if (ty >= 60 && ty < 360) {
+      int row = (ty - 60) / 60;
+      int within = (ty - 60) % 60;
+      int idx = page * perPage + row;
+      if (within < 52 && idx < scanN) return idx;
+    } else if (inRect(tx, ty, 20, 400, 70, 60)) {
+      if (page > 0) page--;
+    } else if (inRect(tx, ty, 100, 400, 70, 60)) {
+      if ((page + 1) * perPage < scanN) page++;
+    } else if (inRect(tx, ty, 190, 400, 190, 60)) {
+      return -1;
+    } else if (inRect(tx, ty, 390, 400, 150, 60)) {
+      return -3;
+    } else if (allowCancel && inRect(tx, ty, 550, 400, 230, 60)) {
+      return -2;
+    }
+  }
+}
+
+bool connectTo(const String &ssid, const String &pass, uint32_t timeoutMs)
+{
+  showMessage((String("Connecting to ") + ssid + "...").c_str());
+  WiFi.disconnect(true);
+  delay(200);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
+  uint32_t t = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t < timeoutMs) delay(250);
+  return WiFi.status() == WL_CONNECTED;
+}
+
+bool wifiSetupFlow(bool allowCancel)
+{
+  scanNets();
+  while (true) {
+    int c = pickNetwork(allowCancel);
+    if (c == -2) return false;
+    if (c == -3) { scanNets(); continue; }
+
+    String ssid = "";
+    String pass = "";
+    bool open = false;
+
+    if (c == -1) {
+      if (!textInput("Network name (SSID)", ssid, false, 0)) continue;
+    } else {
+      ssid = scanSsid[c];
+      open = scanOpen[c];
+    }
+    if (!open) {
+      String title = String("Password for ") + ssid;
+      if (!textInput(title.c_str(), pass, true, 0)) continue;
+    }
+    if (connectTo(ssid, pass, 15000)) {
+      rememberNet(ssid, pass);
+      Serial.print("WiFi OK: ");
+      Serial.println(WiFi.localIP());
+      return true;
+    }
+    showMessage("Could not connect - check the password");
+    delay(2000);
+  }
+}
+
+// 1 = connected, 0 = nothing worked, -1 = screen tapped (wants setup)
+int connectSaved()
+{
+  if (savedN == 0) return 0;
+
+  splash("Looking for a known WiFi...", "Tap the screen to change WiFi");
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  int n = WiFi.scanNetworks();
+  bool vis[MAX_SAVED] = {false, false, false, false, false};
+  for (int i = 0; i < n; i++) {
+    String s = WiFi.SSID(i);
+    for (int j = 0; j < savedN; j++) if (savedSsid[j] == s) vis[j] = true;
+  }
+  WiFi.scanDelete();
+
+  for (int j = 0; j < savedN; j++) {
+    if (!vis[j]) continue;
+    String l1 = String("Connecting to ") + savedSsid[j];
+    splash(l1.c_str(), "Tap the screen to change WiFi");
+    WiFi.disconnect(true);
+    delay(150);
+    WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false);
+    WiFi.begin(savedSsid[j].c_str(), savedPass[j].length() ? savedPass[j].c_str() : nullptr);
+    uint32_t t = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - t < 12000) {
+      uint16_t x, y;
+      if (touchNow(x, y)) return -1;
+      delay(100);
+    }
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.print("WiFi OK: ");
+      Serial.println(WiFi.localIP());
+      return 1;
+    }
+  }
+  return 0;
+}
+
+// ================================================================= UI state
+#define HIT_CARD    1
+#define HIT_EATEN   2
+#define HIT_CHIP    3
+#define HIT_PREV    4
+#define HIT_NEXT    5
+#define HIT_UNDO    6
+#define HIT_SETTINGS 7
+#define HIT_FULL    8
+#define HIT_D_EATEN 9
+#define HIT_D_CLOSE 10
+#define HIT_ADD      11
+#define HIT_A_TYPE   12
+#define HIT_A_PROD   13
+#define HIT_A_NAME   14
+#define HIT_A_FULL   15
+#define HIT_A_QUICK  16
+#define HIT_A_MINUS  17
+#define HIT_A_PLUS   18
+#define HIT_A_SAVE   19
+#define HIT_A_CANCEL 20
+#define HIT_SWALLOW  21
+#define HIT_A_READ 22
+
+#define MAX_HITS 64
+Hit hits[MAX_HITS];
+int nHits = 0;
+
+void addHit(int x, int y, int w, int h, uint8_t kind, int idx)
+{
+  if (nHits >= MAX_HITS) return;
+  hits[nHits++] = {(int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, kind, (int16_t)idx};
+}
+
+const Hit *hitAt(int x, int y)
+{
+  for (int i = nHits - 1; i >= 0; i--)          // last drawn = on top
+    if (inRect(x, y, hits[i].x, hits[i].y, hits[i].w, hits[i].h)) return &hits[i];
+  return nullptr;
+}
+
+std::vector<Item> uiItems;       // copy of sharedItems, with days filled in
+std::vector<int>  visible;       // indexes into uiItems after filter
+int    filterIdx = 0;            // 0 All, 1 Produce, 2 Packaged, 3 Leftovers
+int    page = 0;
+int    detailIdx = -1;           // index into uiItems, -1 = no sheet open
+String detailKey = "";
+uint32_t seenVersion = 0xFFFFFFFF;
+bool   needRedraw = true;
+int    lastMinute = -1;
+
+// "Eaten" waits UNDO_MS before it is sent, so a wrong tap can be undone.
+// Items already sent as Eaten stay hidden until the next list no longer has them.
+std::vector<std::pair<String, uint32_t>> hiddenKeys;
+
+bool isHidden(const String &key)
+{
+  for (auto &h : hiddenKeys) if (h.first == key) return true;
+  return false;
+}
+
+String   undoKey = "";
+String   undoName = "";
+uint32_t undoDeadline = 0;
+
+const char *FILTER_LABELS[4] = {"All", "Produce", "Packaged", "Leftovers"};
+
+// ---- "Add to fridge" sheet (app: AddItemScreen) ----
+// The same produce shortcuts as app/lib/screens/add_item_screen.dart
+const char *PRODUCE[12] = {"Apples", "Bananas", "Oranges", "Lettuce", "Tomatoes", "Spinach",
+                           "Avocados", "Carrots", "Strawberries", "Broccoli", "Onions", "Grapes"};
+const char *ADD_TYPES[3]  = {"barcode", "produce", "leftovers"};
+const char *ADD_TABS[3]   = {"Packaged", "Produce", "Leftovers"};
+const int   QUICK_DAYS[5] = {3, 7, 14, 30, -1};          // -1 = no date (set it later in the app)
+const char *QUICK_LABELS[5] = {"3 days", "1 week", "2 weeks", "1 month", "No date"};
+
+bool   addOpen = false;
+int    addType = 0;              // index into ADD_TYPES
+String addName = "";
+String addBarcode = "";
+bool   addLookingUp = false;
+bool   addNotFound = false;
+int    addFull = 0;              // index into FULLNESS_VALUES
+int    addDays = -2;             // -2 = not chosen yet, -1 = no date, >=0 days from today
+String addMsg = "";              // validation message
+String toast = "";               // short confirmation at the bottom
+uint32_t toastUntil = 0;
+
+void openAdd(int type)
+{
+  addOpen = true;
+  addType = type;
+  addName = "";
+  addBarcode = "";
+  addLookingUp = false;
+  addNotFound = false;
+  addFull = 0;
+  addDays = -2;
+  addReadingDate = false;
+  addMsg = "";
+  detailIdx = -1;
+}
+
+// A barcode arrived from the scanner: open the sheet and look the product up.
+void startScan(const String &code)
+{
+  if (!addOpen || addType != 0) openAdd(0);
+  addBarcode = code;
+  addName = "";
+  addNotFound = false;
+  addLookingUp = true;
+  addMsg = "";
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  lookupDone = false;
+  xSemaphoreGive(dataMutex);
+  postAct(ACT_LOOKUP, code, "");
+}
+
+// Validates like the app (app/lib/utils/item_validation.dart) and saves.
+void saveAdd()
+{
+  String name = addName;
+  name.trim();
+  if (!name.length()) { addMsg = "Please enter an item name"; return; }
+  if (addDays == -2)  { addMsg = "Please select an expiration date"; return; }
+  if (addDays >= 0 && !clockReady()) { addMsg = "Clock not set yet - try again in a moment"; return; }
+
+  String exp = addDays >= 0 ? isoInDays(addDays) : String("");   // keep alive until serialized
+  JsonDocument d;
+  d["name"] = name.c_str();
+  d["fullness"] = FULLNESS_VALUES[addFull];
+  d["expiration"] = exp.c_str();
+  d["type"] = ADD_TYPES[addType];
+  d["barcode"] = addType == 0 ? addBarcode.c_str() : "";
+  std::string body;
+  serializeJson(d, body);
+  postAct(ACT_ADD, "", "", String(body.c_str()));
+
+  toast = name + " added to your fridge";
+  toastUntil = millis() + 4000;
+  addOpen = false;
+}
+
+bool filterMatches(int f, const Item &it)
+{
+  switch (f) {
+    case 1: return it.type == "produce";
+    case 2: return it.type == "barcode";
+    case 3: return it.type == "leftovers";
+    default: return true;
+  }
+}
+
+void commitUndo()
+{
+  if (undoKey.length()) {
+    postAct(ACT_DELETE, undoKey, "");
+    hiddenKeys.push_back({undoKey, millis()});
+  }
+  undoKey = "";
+  undoName = "";
+}
+
+void refreshFromNet()
+{
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  uiItems = sharedItems;
+  xSemaphoreGive(dataMutex);
+  computeDays(uiItems);
+  sortBySoonest(uiItems);
+
+  // forget hidden keys once Firebase no longer lists them (or after 30 s)
+  hiddenKeys.erase(std::remove_if(hiddenKeys.begin(), hiddenKeys.end(), [](const std::pair<String, uint32_t> &h) {
+    if (millis() - h.second > 30000) return true;
+    for (auto &it : uiItems) if (it.key == h.first) return false;
+    return true;
+  }), hiddenKeys.end());
+
+  // keep the open sheet pointing at the same item
+  if (detailIdx >= 0) {
+    detailIdx = -1;
+    for (size_t i = 0; i < uiItems.size(); i++) if (uiItems[i].key == detailKey) detailIdx = i;
+  }
+}
+
+void rebuildVisible()
+{
+  visible.clear();
+  for (size_t i = 0; i < uiItems.size(); i++) {
+    if (uiItems[i].key == undoKey || isHidden(uiItems[i].key)) continue;   // eaten
+    if (filterMatches(filterIdx, uiItems[i])) visible.push_back(i);
+  }
+}
+
+// ================================================================= drawing helpers
+String ellipsize(LovyanGFX &g, const String &s, int maxW)
+{
+  if (g.textWidth(s.c_str()) <= maxW) return s;
+  String t = s;
+  while (t.length() > 1 && g.textWidth((t + "...").c_str()) > maxW) t.remove(t.length() - 1);
+  return t + "...";
+}
+
+void pill(LovyanGFX &g, int xRight, int cy, const String &text, uint32_t fg, uint32_t bg, const lgfx::IFont *font)
+{
+  g.setFont(font);
+  int w = g.textWidth(text.c_str()) + 20;
+  int h = 26;
+  g.fillSmoothRoundRect(xRight - w, cy - h / 2, w, h, h / 2, bg);
+  g.setTextColor(fg);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString(text.c_str(), xRight - w / 2, cy + 1);
+}
+
+void typeIcon(LovyanGFX &g, const String &type, int cx, int cy, uint32_t fg)
+{
+  if (type == "produce") {                       // leaf
+    g.fillEllipse(cx, cy, 8, 13, fg);
+    g.drawLine(cx, cy - 12, cx, cy + 13, (uint32_t)0xFFFFFF);
+  } else if (type == "leftovers") {              // bowl
+    g.fillArc(cx, cy - 2, 0, 14, 0, 180, fg);
+    g.fillRect(cx - 16, cy - 4, 32, 3, fg);
+  } else {                                        // box
+    g.drawRect(cx - 12, cy - 9, 24, 20, fg);
+    g.drawRect(cx - 11, cy - 8, 22, 18, fg);
+    g.fillRect(cx - 12, cy - 9, 24, 6, fg);
+  }
+}
+
+// ================================================================= screens
+void drawHeader(LovyanGFX &g, bool showSettings)
+{
+  drawLogo(g, 20, 14, 40);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.drawString("FreshTrack", 70, 34);
+
+  // date + time
+  if (clockReady()) {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    static const char *DAYS[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    int h12 = t.tm_hour % 12; if (h12 == 0) h12 = 12;
+    char buf[40];
+    snprintf(buf, sizeof(buf), "%s, %s %d   %d:%02d %s", DAYS[t.tm_wday], MONTHS[t.tm_mon],
+             t.tm_mday, h12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.setTextDatum(textdatum_t::middle_right);
+    g.drawString(buf, showSettings ? 640 : 780, 34);
+  }
+
+  if (showSettings) {
+    g.fillSmoothRoundRect(656, 14, 124, 40, 20, C_CARD);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString("Settings", 718, 35);
+    addHit(656, 8, 144, 52, HIT_SETTINGS, 0);
+  }
+  g.setTextDatum(textdatum_t::top_left);
+}
+
+void statCard(LovyanGFX &g, int x, int y, int w, int h, const String &value, const char *label,
+              uint32_t bg, uint32_t fg, uint32_t accent)
+{
+  g.fillSmoothRoundRect(x, y, w, h, 16, bg);
+  if (bg == C_CARD) g.drawRoundRect(x, y, w, h, 16, C_BORDER_SFT);
+  g.fillSmoothRoundRect(x + 14, y + h / 2 - 12, 6, 24, 3, accent);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(fg);
+  g.drawString(value.c_str(), x + 30, y + h / 2 - 1);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextDatum(textdatum_t::middle_right);
+  g.drawString(label, x + w - 16, y + h / 2);
+  g.setTextDatum(textdatum_t::top_left);
+}
+
+#define CARD_W   376
+#define CARD_H   76
+#define GRID_X   16
+#define GRID_Y   176
+#define GRID_GAP 16
+#define ROW_GAP  8
+#define PER_PAGE 6
+
+void drawCard(LovyanGFX &g, const Item &it, int idx, int x, int y)
+{
+  uint32_t fg, bg;
+  statusColors(it, fg, bg);
+
+  g.fillSmoothRoundRect(x, y, CARD_W, CARD_H, 16, C_CARD);
+  g.drawRoundRect(x, y, CARD_W, CARD_H, 16, C_BORDER_SFT);
+
+  // icon tile
+  g.fillSmoothRoundRect(x + 12, y + 15, 46, 46, 12, bg);
+  typeIcon(g, it.type, x + 35, y + 38, fg);
+
+  // Eaten button
+  int bx = x + CARD_W - 86, by = y + 20, bw = 74, bh = 36;
+  g.fillSmoothRoundRect(bx, by, bw, bh, 10, C_BORDER);
+  g.fillSmoothRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 9, C_CARD);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextColor(C_GREEN_DARK);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString("Eaten", bx + bw / 2, by + bh / 2);
+
+  int textX = x + 70;
+  int textW = bx - 10 - textX;
+
+  // name
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor(C_INK);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString(ellipsize(g, it.name, textW).c_str(), textX, y + 19);
+
+  // status pill + type / fullness
+  String pt = pillText(it);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  int pillW = g.textWidth(pt.c_str()) + 20;
+  pill(g, textX + pillW, y + 45, pt, fg, bg, &fonts::FreeSansBold9pt7b);
+  String fl = fullnessText(it.fullness);
+  String sub = (fl == "Full" || fl == "Empty") ? fl : fl + " full";
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString(ellipsize(g, sub, textW - pillW - 10).c_str(), textX + pillW + 10, y + 46);
+
+  // fullness bar
+  g.fillSmoothRoundRect(textX, y + 64, textW, 5, 2, C_BORDER_SFT);
+  int fw = (int)(textW * fullnessLevel(it.fullness));
+  if (fw > 4) g.fillSmoothRoundRect(textX, y + 64, fw, 5, 2, fg);
+  g.setTextDatum(textdatum_t::top_left);
+
+  addHit(x, y, CARD_W - 92, CARD_H, HIT_CARD, idx);
+  addHit(bx - 6, y, bw + 18, CARD_H, HIT_EATEN, idx);
+}
+
+void chip(LovyanGFX &g, int x, int y, int w, int h, const char *label, bool sel,
+          const lgfx::IFont *font = &fonts::FreeSansBold9pt7b)
+{
+  g.fillSmoothRoundRect(x, y, w, h, h / 2 < 14 ? h / 2 : 14, sel ? C_GREEN_SOFT : C_FIELD);
+  if (sel) g.drawRoundRect(x, y, w, h, h / 2 < 14 ? h / 2 : 14, C_GREEN);
+  g.setFont(font);
+  g.setTextColor(sel ? C_GREEN_DARK : C_INK_SOFT);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString(label, x + w / 2, y + h / 2 + 1);
+  g.setTextDatum(textdatum_t::top_left);
+}
+
+void drawAddSheet(LovyanGFX &g)
+{
+  g.fillRectAlpha(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 110, C_INK);
+  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);     // nothing behind is tappable
+
+  const int sx = 24, sy = 14, sw = 752;
+  g.fillSmoothRoundRect(sx, sy, sw, 452, 24, C_CARD);
+
+  // title + type tabs
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_GREEN_DARK);
+  g.setTextDatum(textdatum_t::top_left);
+  g.drawString("QUICK ADD", 48, 24);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.drawString("Add to fridge", 48, 46);
+
+  g.fillSmoothRoundRect(420, 32, 332, 48, 14, C_FIELD);
+  for (int t = 0; t < 3; t++) {
+    int tx = 424 + t * 108;
+    bool sel = (t == addType);
+    if (sel) g.fillSmoothRoundRect(tx, 36, 104, 40, 11, C_CARD);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(sel ? C_GREEN_DARK : C_MUTED);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(ADD_TABS[t], tx + 52, 57);
+    addHit(tx, 28, 104, 56, HIT_A_TYPE, t);
+  }
+  g.setTextDatum(textdatum_t::top_left);
+
+  // ---- name area: y 96..206 ----
+  const int ny = 96;
+  if (addType == 0) {                                          // Packaged
+    g.fillSmoothRoundRect(48, ny, 704, 104, 16, C_FIELD);
+    g.setTextDatum(textdatum_t::middle_left);
+    if (addLookingUp) {
+      g.setFont(&fonts::FreeSansBold12pt7b);
+      g.setTextColor(C_INK_SOFT);
+      g.drawString(("Looking up " + addBarcode + " ...").c_str(), 72, ny + 52);
+    } else if (!addBarcode.length() && !addName.length()) {
+      // dashed-corner "scanner" hint like the app's camera card
+      g.setFont(&fonts::FreeSansBold12pt7b);
+      g.setTextColor(C_INK);
+      g.drawString("Scan a barcode with the scanner", 72, ny + 38);
+      g.setFont(&fonts::FreeSans12pt7b);
+      g.setTextColor(C_MUTED);
+      g.drawString("or tap here to type the name", 72, ny + 70);
+      addHit(48, ny, 704, 104, HIT_A_NAME, 0);
+    } else {
+      g.setFont(&fonts::FreeSansBold18pt7b);
+      g.setTextColor(addName.length() ? C_INK : C_MUTED);
+      String shown = addName.length() ? addName : String("Name not found");
+      g.drawString(ellipsize(g, shown, 520).c_str(), 72, ny + 36);
+      g.setFont(&fonts::FreeSans9pt7b);
+      g.setTextColor(addNotFound && !addName.length() ? C_WARN : C_MUTED);
+      String info = addBarcode.length() ? "UPC " + addBarcode : String("Typed by hand");
+      if (addNotFound && !addName.length()) info = "Barcode not recognized. Please enter the item name.";
+      g.drawString(ellipsize(g, info, 530).c_str(), 72, ny + 76);
+      g.fillSmoothRoundRect(620, ny + 32, 112, 40, 20, C_CARD);
+      g.setFont(&fonts::FreeSansBold9pt7b);
+      g.setTextColor(C_GREEN_DARK);
+      g.setTextDatum(textdatum_t::middle_center);
+      g.drawString(addName.length() ? "Edit name" : "Type name", 676, ny + 53);
+      addHit(48, ny, 704, 104, HIT_A_NAME, 0);
+    }
+    g.setTextDatum(textdatum_t::top_left);
+  } else if (addType == 1) {                                   // Produce
+    for (int i = 0; i < 12; i++) {
+      int col = i % 6, row = i / 6;
+      int w = 112, x = 48 + col * (w + 6), y = ny + row * 40;
+      chip(g, x, y, w, 34, PRODUCE[i], addName == PRODUCE[i]);
+      addHit(x, y - 3, w, 40, HIT_A_PROD, i);
+    }
+    bool custom = addName.length();
+    for (int i = 0; i < 12; i++) if (addName == PRODUCE[i]) custom = false;
+    g.fillSmoothRoundRect(48, ny + 82, 704, 26, 13, custom ? C_GREEN_SOFT : C_CARD);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(custom ? C_GREEN_DARK : C_MUTED);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString(custom ? ("Item: " + addName + "   (tap to edit)").c_str() : "Something else? Tap here to type it", 60, ny + 95);
+    g.setTextDatum(textdatum_t::top_left);
+    addHit(48, ny + 80, 704, 30, HIT_A_NAME, 0);
+  } else {                                                     // Leftovers
+    g.fillSmoothRoundRect(48, ny, 704, 104, 16, C_FIELD);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.setFont(addName.length() ? &fonts::FreeSansBold18pt7b : &fonts::FreeSans12pt7b);
+    g.setTextColor(addName.length() ? C_INK : C_MUTED_LT);
+    g.drawString(addName.length() ? ellipsize(g, addName, 640).c_str() : "Tap to type a name, e.g. Pizza, Rice, Pasta", 72, ny + 52);
+    g.setTextDatum(textdatum_t::top_left);
+    addHit(48, ny, 704, 104, HIT_A_NAME, 0);
+  }
+
+  // ---- fullness: y 214 ----
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextColor(C_INK_SOFT);
+  g.drawString("How full is it?", 48, 214);
+  for (int f = 0; f < 5; f++) {
+    int w = 134, x = 48 + f * (w + 8);
+    chip(g, x, 236, w, 42, FULLNESS_LABELS[f], f == addFull, &fonts::FreeSansBold12pt7b);
+    addHit(x, 232, w, 50, HIT_A_FULL, f);
+  }
+
+  // ---- expiration: y 290 ----
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextColor(C_INK_SOFT);
+  g.drawString("Expiration date", 48, 292);
+  String when;
+  uint32_t whenColor = C_INK;
+  if (addDays == -2)      { when = "Not set yet";                     whenColor = C_MUTED; }
+  else if (addDays == -1) { when = "No date - set it later in the app"; whenColor = C_WARN; }
+  else if (addDays == 0)  when = prettyInDays(0) + "  (today)";
+  else if (addDays == 1)  when = prettyInDays(1) + "  (tomorrow)";
+  else                    when = prettyInDays(addDays) + "  (in " + String(addDays) + " days)";
+  if (addReadingDate) { when = "Reading the date from the camera..."; whenColor = C_INK_SOFT; }
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor(whenColor);
+  g.drawString(ellipsize(g, when, addType == 0 ? 400 : 560).c_str(), 190, 288);
+  if (addType == 0) {  // packaged food has a printed date the camera can read
+    g.fillSmoothRoundRect(604, 280, 148, 30, 15, addReadingDate ? C_FIELD : C_GREEN_SOFT);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(addReadingDate ? C_MUTED : C_GREEN_DARK);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(addReadingDate ? "Reading..." : "Read date", 678, 295);
+    g.setTextDatum(textdatum_t::top_left);
+    addHit(600, 276, 156, 34, HIT_A_READ, 0);
+  }
+
+  g.fillSmoothRoundRect(48, 316, 56, 44, 12, C_FIELD);
+  g.fillSmoothRoundRect(110, 316, 56, 44, 12, C_FIELD);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString("-", 76, 336);
+  g.drawString("+", 138, 338);
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(44, 310, 62, 56, HIT_A_MINUS, 0);
+  addHit(106, 310, 62, 56, HIT_A_PLUS, 0);
+  for (int q = 0; q < 5; q++) {
+    int w = 110, x = 180 + q * (w + 4);
+    chip(g, x, 316, w, 44, QUICK_LABELS[q], addDays == QUICK_DAYS[q]);
+    addHit(x, 310, w, 56, HIT_A_QUICK, q);
+  }
+
+  // ---- message + buttons ----
+  if (addMsg.length()) {
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_DANGER);
+    g.drawString(addMsg.c_str(), 48, 368);
+  }
+  g.fillSmoothRoundRect(48, 392, 200, 56, 14, C_FIELD);
+  g.fillSmoothRoundRect(260, 392, 492, 56, 14, C_GREEN);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.setTextColor(C_INK_SOFT);
+  g.drawString("Cancel", 148, 420);
+  g.setTextColor((uint32_t)0xFFFFFF);
+  g.drawString("Save", 506, 420);
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(48, 388, 200, 64, HIT_A_CANCEL, 0);
+  addHit(260, 388, 492, 64, HIT_A_SAVE, 0);
+}
+
+void drawHome()
+{
+  nHits = 0;
+  rebuildVisible();
+  int pages = std::max(1, (int)((visible.size() + PER_PAGE - 1) / PER_PAGE));
+  if (page >= pages) page = pages - 1;
+  if (page < 0) page = 0;
+
+  LovyanGFX &g = canvas;
+  g.fillScreen(C_BG);
+  drawHeader(g, true);
+
+  // --- stats (app: InventorySummary) ---
+  int total = 0, attention = 0;
+  for (auto &it : uiItems) {
+    if (it.key == undoKey || isHidden(it.key)) continue;
+    total++;
+    if (needsAttention(it)) attention++;
+  }
+  int freshPct = total ? (int)lround((total - attention) * 100.0 / total) : 100;
+  statCard(g, 16, 66, 248, 52, String(total), "TOTAL ITEMS", C_CARD, C_INK, C_GREEN_DARK);
+  statCard(g, 276, 66, 248, 52, String(attention), "EXPIRING SOON", C_WARN_SOFT, C_WARN, C_WARN);
+  statCard(g, 536, 66, 248, 52, String(freshPct) + "%", "FRESH SCORE", C_GREEN_SOFT, C_GREEN_DARK, C_GREEN);
+
+  // --- filter chips ---
+  int cx = 16;
+  for (int f = 0; f < 4; f++) {
+    int count = 0;
+    for (auto &it : uiItems) if (it.key != undoKey && !isHidden(it.key) && filterMatches(f, it)) count++;
+    String label = String(FILTER_LABELS[f]) + " (" + count + ")";
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    int w = g.textWidth(label.c_str()) + 32;
+    bool sel = (f == filterIdx);
+    g.fillSmoothRoundRect(cx, 128, w, 38, 19, sel ? C_GREEN : C_BORDER);
+    if (!sel) g.fillSmoothRoundRect(cx + 1, 129, w - 2, 36, 18, C_CARD);
+    g.setTextColor(sel ? (uint32_t)0xFFFFFF : C_INK_SOFT);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(label.c_str(), cx + w / 2, 147);
+    addHit(cx, 122, w, 50, HIT_CHIP, f);
+    cx += w + 10;
+  }
+  g.setTextDatum(textdatum_t::top_left);
+
+  // --- items ---
+  if (uiItems.empty() || visible.empty()) {
+    g.fillSmoothRoundRect(16, GRID_Y, 768, 3 * CARD_H + 2 * ROW_GAP, 16, C_CARD);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(C_INK);
+    bool empty = uiItems.empty() || (total == 0);
+    g.drawString(empty ? "Your fridge is empty" : "No items in this filter", 400, GRID_Y + 105);
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(C_MUTED);
+    if (empty) g.drawString("Scan a barcode or add items in the FreshTrack app.", 400, GRID_Y + 145);
+    g.setTextDatum(textdatum_t::top_left);
+  } else {
+    int start = page * PER_PAGE;
+    for (int i = 0; i < PER_PAGE && start + i < (int)visible.size(); i++) {
+      int col = i % 2, row = i / 2;
+      int x = GRID_X + col * (CARD_W + GRID_GAP);
+      int y = GRID_Y + row * (CARD_H + ROW_GAP);
+      drawCard(g, uiItems[visible[start + i]], visible[start + i], x, y);
+    }
+  }
+
+  // --- footer: pages + sync status ---
+  int fy = 450;
+  if (pages > 1) {
+    g.fillSmoothRoundRect(250, fy - 20, 60, 40, 20, page > 0 ? C_CARD : C_BG);
+    g.fillSmoothRoundRect(490, fy - 20, 60, 40, 20, page < pages - 1 ? C_CARD : C_BG);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.setTextColor(page > 0 ? C_INK : C_MUTED_LT);
+    g.drawString("<", 280, fy);
+    g.setTextColor(page < pages - 1 ? C_INK : C_MUTED_LT);
+    g.drawString(">", 520, fy);
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.drawString((String("Page ") + (page + 1) + " of " + pages).c_str(), 400, fy);
+    addHit(230, fy - 26, 100, 52, HIT_PREV, 0);
+    addHit(470, fy - 26, 100, 52, HIT_NEXT, 0);
+  }
+
+  // "+ Add item"
+  g.fillSmoothRoundRect(612, fy - 21, 172, 42, 21, C_GREEN);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor((uint32_t)0xFFFFFF);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString("+ Add item", 698, fy + 1);
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(600, fy - 28, 200, 56, HIT_ADD, 0);
+
+  bool online = (WiFi.status() == WL_CONNECTED) && lastSyncOk && millis() - lastSyncMs < 30000;
+  g.fillSmoothCircle(24, fy, 6, online ? C_GREEN : C_DANGER);
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString(online ? "Live" : "Offline - showing last list", 38, fy);
+  g.setTextDatum(textdatum_t::top_left);
+
+  // --- undo toast ---
+  if (undoKey.length()) {
+    int tw = 470, tx = 800 - tw - 16, ty = fy - 24;
+    g.fillSmoothRoundRect(tx, ty, tw, 48, 14, C_INK);
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor((uint32_t)0xFFFFFF);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString(ellipsize(g, undoName + " marked as eaten", 330).c_str(), tx + 16, ty + 24);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor((uint32_t)0x6EE7B7);
+    g.setTextDatum(textdatum_t::middle_right);
+    g.drawString("UNDO", tx + tw - 18, ty + 24);
+    addHit(tx + tw - 110, ty - 6, 110, 60, HIT_UNDO, 0);
+    g.setTextDatum(textdatum_t::top_left);
+  }
+
+  // --- "added" confirmation ---
+  if (!undoKey.length() && toast.length() && (int32_t)(toastUntil - millis()) > 0) {
+    int tw = 470, tx = 800 - tw - 16, ty = fy - 24;
+    g.fillSmoothRoundRect(tx, ty, tw, 48, 14, C_INK);
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor((uint32_t)0xFFFFFF);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString(ellipsize(g, toast, tw - 32).c_str(), tx + 16, ty + 24);
+    g.setTextDatum(textdatum_t::top_left);
+  }
+
+  if (addOpen) drawAddSheet(g);
+
+  // --- item sheet ---
+  if (detailIdx >= 0 && detailIdx < (int)uiItems.size()) {
+    const Item &it = uiItems[detailIdx];
+    uint32_t fg, bg;
+    statusColors(it, fg, bg);
+    g.fillRectAlpha(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 110, C_INK);   // dim the list behind the sheet
+    int sx = 140, sy = 60, sw = 520, sh = 360;
+    g.fillSmoothRoundRect(sx, sy, sw, sh, 24, C_CARD);
+    g.fillSmoothRoundRect(sx + 24, sy + 24, 56, 56, 14, bg);
+    typeIcon(g, it.type, sx + 52, sy + 52, fg);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.setFont(&fonts::FreeSansBold18pt7b);
+    g.setTextColor(C_INK);
+    g.drawString(ellipsize(g, it.name, sw - 120).c_str(), sx + 96, sy + 40);
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(fg);
+    String line = typeLabel(it.type) + "  -  " + expiryLabel(it);
+    if (it.expiration.length() == 10) line += "  (" + it.expiration + ")";
+    g.drawString(ellipsize(g, line, sw - 120).c_str(), sx + 96, sy + 70);
+
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.drawString("How full is it?", sx + 24, sy + 116);
+    int ox = sx + 24;
+    for (int f = 0; f < 5; f++) {
+      bool sel = it.fullness == FULLNESS_VALUES[f];
+      int w = 86;
+      g.fillSmoothRoundRect(ox, sy + 134, w, 52, 14, sel ? C_GREEN_SOFT : C_FIELD);
+      if (sel) g.drawRoundRect(ox, sy + 134, w, 52, 14, C_GREEN);
+      g.setFont(&fonts::FreeSansBold12pt7b);
+      g.setTextColor(sel ? C_GREEN_DARK : C_INK_SOFT);
+      g.setTextDatum(textdatum_t::middle_center);
+      g.drawString(FULLNESS_LABELS[f], ox + w / 2, sy + 160);
+      addHit(ox, sy + 128, w, 64, HIT_FULL, f);
+      ox += w + 8;
+    }
+
+    g.fillSmoothRoundRect(sx + 24, sy + 220, sw - 48, 56, 14, C_GREEN);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor((uint32_t)0xFFFFFF);
+    g.drawString("Eaten - remove from fridge", sx + sw / 2, sy + 248);
+    addHit(sx + 24, sy + 220, sw - 48, 56, HIT_D_EATEN, detailIdx);
+
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.drawString("Close", sx + sw / 2, sy + 318);
+    addHit(sx + 24, sy + 290, sw - 48, 60, HIT_D_CLOSE, 0);
+    addHit(0, 0, SCREEN_WIDTH, sy, HIT_D_CLOSE, 0);          // tap outside closes
+    g.setTextDatum(textdatum_t::top_left);
+  }
+
+  lcd.startWrite();
+  canvas.pushSprite(0, 0);
+  lcd.endWrite();
+}
+
+void drawLinkScreen()
+{
+  nHits = 0;
+  LovyanGFX &g = canvas;
+  g.fillScreen(C_BG);
+  drawHeader(g, true);
+
+  g.fillSmoothRoundRect(16, 76, 768, 388, 20, C_CARD);
+
+  g.setTextDatum(textdatum_t::top_left);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.drawString("Link this fridge", 48, 104);
+
+  g.setFont(&fonts::FreeSans12pt7b);
+  g.setTextColor(C_INK_SOFT);
+  const char *steps[] = {
+    "1.  Open the FreshTrack app on your phone",
+    "2.  Tap  Link fridge",
+    "3.  Scan this code",
+  };
+  for (int i = 0; i < 3; i++) g.drawString(steps[i], 48, 160 + i * 40);
+
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  g.drawString("The fridge will show your items as soon as it is linked.", 48, 300);
+  g.drawString("Only people with access to this screen can link it.", 48, 324);
+
+  if (deviceUid.length()) {
+    String payload = String(LINK_PREFIX) + deviceUid;
+    g.fillRect(500, 100, 260, 260, (uint32_t)0xFFFFFF);
+    g.qrcode(payload.c_str(), 510, 110, 240, 4);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED_LT);
+    g.setTextDatum(textdatum_t::top_center);
+    g.drawString(("Device " + deviceUid.substring(0, 6)).c_str(), 630, 372);
+    g.setTextDatum(textdatum_t::top_left);
+  }
+
+  g.fillSmoothCircle(56, 420, 6, C_WARN);
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Waiting for the app...", 70, 420);
+  g.setTextDatum(textdatum_t::top_left);
+
+  lcd.startWrite();
+  canvas.pushSprite(0, 0);
+  lcd.endWrite();
+}
+
+void drawStatusScreen(const String &title, const String &detail, uint32_t dot)
+{
+  nHits = 0;
+  LovyanGFX &g = canvas;
+  g.fillScreen(C_BG);
+  drawHeader(g, true);
+  g.fillSmoothRoundRect(16, 76, 768, 388, 20, C_CARD);
+  g.fillSmoothCircle(60, 150, 9, dot);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.drawString(title.c_str(), 84, 150);
+  g.setFont(&fonts::FreeSans12pt7b);
+  g.setTextColor(C_INK_SOFT);
+  // simple word wrap
+  String rest = detail;
+  int y = 210;
+  while (rest.length() && y < 440) {
+    int cut = rest.length();
+    while (g.textWidth(rest.substring(0, cut).c_str()) > 700) {
+      int sp = rest.lastIndexOf(' ', cut - 1);
+      if (sp <= 0) break;
+      cut = sp;
+    }
+    g.drawString(rest.substring(0, cut).c_str(), 48, y);
+    rest = rest.substring(cut);
+    rest.trim();
+    y += 36;
+  }
+  g.setTextDatum(textdatum_t::top_left);
+  lcd.startWrite();
+  canvas.pushSprite(0, 0);
+  lcd.endWrite();
+}
+
+// ================================================================= settings
+// 0 = close, 1 = change WiFi, 2 = unlink
+int settingsMenu()
+{
+  lcd.fillScreen(C_BG);
+  lcd.setFont(&fonts::FreeSansBold18pt7b);
+  lcd.setTextColor(C_INK);
+  lcd.setTextDatum(textdatum_t::top_left);
+  lcd.drawString("Settings", 24, 20);
+  lcd.setFont(&fonts::FreeSans12pt7b);
+  lcd.setTextColor(C_INK_SOFT);
+  String info = String("WiFi: ") + WiFi.SSID() + "    " +
+                (netState == NS_LINKED ? "Linked to a household" : "Not linked");
+  lcd.drawString(info.c_str(), 24, 70);
+  lcd.setFont(&fonts::FreeSans9pt7b);
+  lcd.setTextColor(C_MUTED);
+  lcd.drawString(("Device id: " + deviceUid).c_str(), 24, 104);
+
+  drawBtn(150, 140, 500, 70, "Change WiFi", C_INK_SOFT);
+  bool linked = (netState == NS_LINKED);
+  drawBtn(150, 225, 500, 70, "Unlink this fridge", linked ? C_DANGER : C_MUTED_LT);
+  drawBtn(150, 330, 500, 70, "Close", C_GREEN);
+  while (true) {
+    int tx, ty;
+    waitTap(tx, ty, 0);
+    if (inRect(tx, ty, 150, 140, 500, 70)) return 1;
+    if (linked && inRect(tx, ty, 150, 225, 500, 70)) {
+      lcd.fillScreen(C_BG);
+      lcd.setFont(&fonts::FreeSansBold18pt7b);
+      lcd.setTextColor(C_INK);
+      lcd.drawString("Unlink this fridge?", 24, 60);
+      lcd.setFont(&fonts::FreeSans12pt7b);
+      lcd.setTextColor(C_INK_SOFT);
+      lcd.drawString("It will stop showing your items until it is linked again.", 24, 120);
+      drawBtn(150, 220, 500, 70, "Yes, unlink", C_DANGER);
+      drawBtn(150, 310, 500, 70, "Cancel", C_GREEN);
+      while (true) {
+        waitTap(tx, ty, 0);
+        if (inRect(tx, ty, 150, 220, 500, 70)) return 2;
+        if (inRect(tx, ty, 150, 310, 500, 70)) return 0;
+      }
+    }
+    if (inRect(tx, ty, 150, 330, 500, 70)) return 0;
+  }
+}
+
+void openSettings()
+{
+  commitUndo();
+  detailIdx = -1;
+  addOpen = false;
+  int a = settingsMenu();
+  if (a == 1) {
+    pauseNet();
+    wifiSetupFlow(true);
+    netPaused = false;
+  } else if (a == 2) {
+    postAct(ACT_UNLINK, "", "");
+    drawStatusScreen("Unlinking...", "One moment.", C_WARN);
+    uint32_t t = millis();
+    while (netState == NS_LINKED && millis() - t < 10000) delay(50);
+  }
+  needRedraw = true;
+}
+
+// Offline for a while: try the saved networks again.
+void recoverWiFi()
+{
+  pauseNet();
+  int r = connectSaved();
+  if (r == -1) wifiSetupFlow(true);
+  netPaused = false;
+  needRedraw = true;
+}
+
+// ================================================================= input
+void handleTap(int x, int y)
+{
+  const Hit *h = hitAt(x, y);
+  if (!h) return;
+
+  switch (h->kind) {
+    case HIT_SETTINGS:
+      openSettings();
+      break;
+    case HIT_CHIP:
+      filterIdx = h->idx;
+      page = 0;
+      needRedraw = true;
+      break;
+    case HIT_PREV:
+      if (page > 0) { page--; needRedraw = true; }
+      break;
+    case HIT_NEXT:
+      page++;
+      needRedraw = true;
+      break;
+    case HIT_CARD:
+      detailIdx = h->idx;
+      detailKey = uiItems[h->idx].key;
+      needRedraw = true;
+      break;
+    case HIT_EATEN:
+    case HIT_D_EATEN:
+      commitUndo();                              // only one undo at a time
+      undoKey = uiItems[h->idx].key;
+      undoName = uiItems[h->idx].name;
+      undoDeadline = millis() + UNDO_MS;
+      detailIdx = -1;
+      needRedraw = true;
+      break;
+    case HIT_UNDO:
+      undoKey = "";
+      undoName = "";
+      needRedraw = true;
+      break;
+    case HIT_FULL:
+      if (detailIdx >= 0) {
+        Item &it = uiItems[detailIdx];
+        it.fullness = FULLNESS_VALUES[h->idx];  // show it right away
+        postAct(ACT_FULLNESS, it.key, FULLNESS_VALUES[h->idx]);
+        needRedraw = true;
+      }
+      break;
+    case HIT_D_CLOSE:
+      detailIdx = -1;
+      needRedraw = true;
+      break;
+
+    // ---- add sheet ----
+    case HIT_ADD:
+      openAdd(0);
+      needRedraw = true;
+      break;
+    case HIT_A_TYPE:
+      if (h->idx != addType) {
+        addType = h->idx;
+        addName = "";
+        addBarcode = "";
+        addLookingUp = false;
+        addNotFound = false;
+      }
+      addMsg = "";
+      needRedraw = true;
+      break;
+    case HIT_A_PROD:
+      addName = PRODUCE[h->idx];
+      addMsg = "";
+      needRedraw = true;
+      break;
+    case HIT_A_NAME: {
+      String name = addName;
+      if (textInput("Item name", name, false, 0)) { name.trim(); addName = name; addMsg = ""; }
+      needRedraw = true;
+      break;
+    }
+    case HIT_A_FULL:
+      addFull = h->idx;
+      needRedraw = true;
+      break;
+    case HIT_A_QUICK:
+      addDays = QUICK_DAYS[h->idx];
+      addMsg = "";
+      needRedraw = true;
+      break;
+    case HIT_A_MINUS:
+      addDays = (addDays <= 0) ? 0 : addDays - 1;          // never in the past
+      addMsg = "";
+      needRedraw = true;
+      break;
+    case HIT_A_PLUS:
+      addDays = (addDays < 0) ? 1 : std::min(addDays + 1, 3650);
+      addMsg = "";
+      needRedraw = true;
+      break;
+    case HIT_A_SAVE:
+      saveAdd();
+      needRedraw = true;
+      break;
+    case HIT_A_CANCEL:
+      addOpen = false;
+      needRedraw = true;
+      break;
+    case HIT_A_READ:
+      if (!addReadingDate) {
+        // The main terminal photographs the label and answers DATE:<code>:<date>
+        MainESP32Serial.println("PHOTO:" + addBarcode);
+        addReadingDate = true;
+        dateAskedAt = millis();
+        addMsg = "";
+        needRedraw = true;
+      }
+      break;
+    case HIT_SWALLOW:
+      break;
+  }
+}
+
+// ================================================================= setup / loop
+void setup()
+{
+  Serial.begin(115200);
+  delay(500);
+
+  MainESP32Serial.begin(115200, SERIAL_8N1, MAIN_ESP32_RX, MAIN_ESP32_TX);
+
+  Wire.begin(TOUCH_SDA, TOUCH_SCL, 100000);
+  Wire.setTimeOut(1000);
+
+  pinMode(TFT_BL, OUTPUT);
+  digitalWrite(TFT_BL, HIGH);
+
+  if (!initializeTouchHardware()) Serial.println("TOUCH INIT FAILED");
+  delay(300);
+  Serial.println(gt911Present() ? "GT911 OK" : "GT911 NOT FOUND");
+
+  if (!lcd.begin()) { Serial.println("LCD BEGIN FAILED"); return; }
+
+  canvas.setPsram(true);
+  canvas.setColorDepth(16);
+  if (!canvas.createSprite(SCREEN_WIDTH, SCREEN_HEIGHT)) {
+    showMessage("PSRAM not enabled! Tools > PSRAM > OPI PSRAM");
+    while (1) delay(1000);
+  }
+
+  dataMutex = xSemaphoreCreateMutex();
+  actQueue  = xQueueCreate(16, sizeof(Act));
+
+  configTzTime(TIMEZONE, "pool.ntp.org", "time.google.com");
+
+  // ---- WiFi: known network first, otherwise on-screen setup ----
+  loadNets();
+  int r = connectSaved();
+  if (r != 1) {
+    while (!wifiSetupFlow(false)) { }
+  }
+
+  loadAuth();
+  prefs.begin("fb", true);
+  ownerUid = prefs.getString("owner", "");
+  prefs.end();
+
+  drawStatusScreen("Connecting...", "Signing in to FreshTrack.", C_WARN);
+  xTaskCreatePinnedToCore(netTask, "net", 12288, NULL, 1, NULL, 0);
+}
+
+void loop()
+{
+  handleUART();
+
+  // ---- WiFi watchdog ----
+  static uint32_t offlineSince = 0, lastRecover = 0, lastTry = 0;
+  if (WiFi.status() == WL_CONNECTED) {
+    offlineSince = 0;
+  } else {
+    if (offlineSince == 0) offlineSince = millis();
+    if (millis() - lastTry > 5000) { lastTry = millis(); WiFi.reconnect(); }
+    if (millis() - offlineSince > 45000 && millis() - lastRecover > 60000) {
+      lastRecover = millis();
+      recoverWiFi();
+      offlineSince = 0;
+    }
+  }
+
+  // ---- send "Eaten" once the undo window is over ----
+  if (undoKey.length() && (int32_t)(millis() - undoDeadline) >= 0) {
+    commitUndo();
+    needRedraw = true;
+  }
+
+  // ---- a barcode from the scanner ----
+  if (pendingScan.length()) {
+    if (netState == NS_LINKED) { startScan(pendingScan); needRedraw = true; }
+    pendingScan = "";
+  }
+
+  // ---- an expiration date read by the camera ----
+  if (dateBusySeen) {
+    dateBusySeen = false;
+    if (addOpen && addType == 0 && !addReadingDate) {
+      addReadingDate = true;  // started by the main terminal after a scan
+      dateAskedAt = millis();
+      needRedraw = true;
+    }
+  }
+  if (pendingDate.length()) {
+    String iso = pendingDate, code = pendingDateCode;
+    pendingDate = "";
+    bool forThisItem = addOpen && addType == 0 &&
+                       (!code.length() || !addBarcode.length() || code == addBarcode);
+    if (forThisItem) {
+      addReadingDate = false;
+      int d = 0;
+      if (iso == "NONE" || !daysUntil(iso, d)) {
+        addMsg = "Couldn't read the date. Turn it toward the camera, or pick it below.";
+      } else if (d < 0) {
+        addMsg = "The label says " + iso + ", which has already passed.";
+      } else {
+        addDays = d;
+        addMsg = "";
+        toast = "Date read from the label: " + iso;
+        toastUntil = millis() + 4000;
+      }
+      needRedraw = true;
+    }
+  }
+  if (addReadingDate && millis() - dateAskedAt > DATE_TIMEOUT_MS) {
+    addReadingDate = false;
+    addMsg = "No answer from the camera. Pick the date below.";
+    needRedraw = true;
+  }
+  // ---- new data / state from the network task ----
+  if (dataVersion != seenVersion) {
+    seenVersion = dataVersion;
+    refreshFromNet();
+
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    bool done = lookupDone;
+    String code = lookupCode, name = lookupName, err = addError;
+    if (done) lookupDone = false;
+    addError = "";
+    xSemaphoreGive(dataMutex);
+    if (done && addLookingUp && code == addBarcode) {
+      addLookingUp = false;
+      addNotFound = !name.length();
+      if (!addName.length()) addName = name;
+    }
+    if (err.length()) { toast = err; toastUntil = millis() + 6000; }
+    needRedraw = true;
+  }
+
+  // ---- hide the toast when it runs out ----
+  static bool toastShown = false;
+  bool toastNow = toast.length() && (int32_t)(toastUntil - millis()) > 0;
+  if (toastShown && !toastNow) needRedraw = true;
+  toastShown = toastNow;
+
+  // ---- clock tick (header time, and "days left" at midnight) ----
+  if (clockReady()) {
+    time_t now = time(nullptr);
+    struct tm t;
+    localtime_r(&now, &t);
+    if (t.tm_min != lastMinute) {
+      lastMinute = t.tm_min;
+      computeDays(uiItems);
+      sortBySoonest(uiItems);
+      if (detailIdx >= 0) {
+        detailIdx = -1;
+        for (size_t i = 0; i < uiItems.size(); i++) if (uiItems[i].key == detailKey) detailIdx = i;
+      }
+      needRedraw = true;
+    }
+  }
+
+  // ---- draw ----
+  NetState st = netState;
+  if (needRedraw) {
+    needRedraw = false;
+    String msg;
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    msg = netMessage;
+    xSemaphoreGive(dataMutex);
+
+    if (st == NS_LINKED) {
+      drawHome();
+    } else if (st == NS_UNLINKED) {
+      drawLinkScreen();
+    } else if (st == NS_AUTH_ERROR) {
+      drawStatusScreen("Can't connect to FreshTrack", msg, C_DANGER);
+    } else if (st == NS_NO_WIFI) {
+      drawStatusScreen("WiFi disconnected", "Trying to reconnect... Tap Settings to pick another network.", C_DANGER);
+    } else {
+      drawStatusScreen("Connecting...", msg.length() ? msg : String("Signing in to FreshTrack."), C_WARN);
+    }
+  }
+
+  // ---- touch: tap, swipe for pages, hold top-left for settings ----
+  static bool down = false;
+  static int sx = 0, sy = 0, lx = 0, ly = 0;
+  static uint32_t lastSeen = 0, downStart = 0;
+  uint16_t x, y;
+  if (touchNow(x, y)) {
+    lastSeen = millis();
+    if (!down) { down = true; sx = x; sy = y; downStart = millis(); }
+    lx = x; ly = y;
+    if (sx < 90 && sy < 70 && abs(lx - sx) < 25 && abs(ly - sy) < 25 && millis() - downStart > 1800) {
+      down = false;
+      openSettings();
+      return;
+    }
+  } else if (down && millis() - lastSeen > 80) {
+    down = false;
+    int dx = lx - sx, dy = ly - sy;
+    if (st == NS_LINKED && detailIdx < 0 && !addOpen && abs(dx) > 90 && abs(dx) > abs(dy)) {
+      page += (dx < 0) ? 1 : -1;               // swipe left = next page
+      needRedraw = true;
+    } else if (abs(dx) < 30 && abs(dy) < 30) {
+      handleTap(sx, sy);
+    }
+  }
+
+  delay(5);
+}

@@ -1,5 +1,6 @@
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+
 import '../services/user_db.dart';
 
 class ShoppingListScreen extends StatefulWidget {
@@ -24,8 +25,9 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
       body: StreamBuilder(
         stream: fridgeRef.onValue,
         builder: (context, fridgeSnapshot) {
-          if (!fridgeSnapshot.hasData) return const Center(child: CircularProgressIndicator());
-          
+          if (!fridgeSnapshot.hasData)
+            return const Center(child: CircularProgressIndicator());
+
           final fridgeData = fridgeSnapshot.data!.snapshot.value;
           if (fridgeData == null) return const Center(child: Text("No items"));
 
@@ -47,13 +49,16 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
             builder: (context, cartSnapshot) {
               Set<String> cartItemNames = {};
               List<Map<String, dynamic>> cartItems = [];
-              
-              if (cartSnapshot.hasData && cartSnapshot.data!.snapshot.value != null) {
-                final cartData = Map<dynamic, dynamic>.from(cartSnapshot.data!.snapshot.value as Map);
+
+              if (cartSnapshot.hasData &&
+                  cartSnapshot.data!.snapshot.value != null) {
+                final cartData = Map<dynamic, dynamic>.from(
+                  cartSnapshot.data!.snapshot.value as Map,
+                );
                 cartItemNames = cartData.values
                     .map((item) => (item as Map)['name'] as String)
                     .toSet();
-                
+
                 cartItems = cartData.entries.map((e) {
                   final item = Map<String, dynamic>.from(e.value);
                   item["key"] = e.key;
@@ -63,15 +68,22 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
 
               // Get recommended items (excluding those in cart)
               final recommended = items.where((item) {
-                bool isLowFullness = item["fullness"] == "🌒 1/4" || item["fullness"] == "🌓 1/2" || item["fullness"] == "🌑 Empty";
-                bool isExpiringSoon = item["daysLeft"] <= 3 && item["daysLeft"] > 0;
+                bool isLowFullness =
+                    item["fullness"] == "🌒 1/4" ||
+                    item["fullness"] == "🌓 1/2" ||
+                    item["fullness"] == "🌑 Empty";
+                bool isExpiringSoon =
+                    item["daysLeft"] <= 3 && item["daysLeft"] > 0;
                 bool isExpired = item["daysLeft"] <= 0;
                 bool notInCart = !cartItemNames.contains(item["name"]);
-                
-                return (isLowFullness || isExpiringSoon || isExpired) && notInCart;
+
+                return (isLowFullness || isExpiringSoon || isExpired) &&
+                    notInCart;
               }).toList();
 
-              recommended.sort((a, b) => a["daysLeft"].compareTo(b["daysLeft"]));
+              recommended.sort(
+                (a, b) => a["daysLeft"].compareTo(b["daysLeft"]),
+              );
 
               return Column(
                 children: [
@@ -84,7 +96,9 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                           controller: searchController,
                           decoration: InputDecoration(
                             hintText: "Add item or search",
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
                             prefixIcon: const Icon(Icons.search),
                           ),
                           onChanged: (value) {
@@ -107,20 +121,25 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                             ),
                             child: ListView(
                               children: items
-                                  .where((item) => item["name"].toLowerCase().contains(query.toLowerCase()))
+                                  .where(
+                                    (item) => item["name"]
+                                        .toLowerCase()
+                                        .contains(query.toLowerCase()),
+                                  )
                                   .take(5)
                                   .map((item) {
-                                return ListTile(
-                                  title: Text(item["name"]),
-                                  onTap: () {
-                                    setState(() {
-                                      searchController.text = item["name"];
-                                      query = item["name"];
-                                      showSuggestions = false;
-                                    });
-                                  },
-                                );
-                              }).toList(),
+                                    return ListTile(
+                                      title: Text(item["name"]),
+                                      onTap: () {
+                                        setState(() {
+                                          searchController.text = item["name"];
+                                          query = item["name"];
+                                          showSuggestions = false;
+                                        });
+                                      },
+                                    );
+                                  })
+                                  .toList(),
                             ),
                           ),
 
@@ -128,7 +147,8 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
 
                         // Add to list Button
                         ElevatedButton(
-                          onPressed: () => _addToCart(searchController.text, cartRef),
+                          onPressed: () =>
+                              _addToCart(searchController.text, cartRef),
                           child: const Text("Add to List"),
                         ),
                       ],
@@ -142,12 +162,18 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                     Column(
                       children: [
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 15,
+                            vertical: 10,
+                          ),
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: Text(
                               "Suggested Items / Expiring Soon ⏳(${recommended.length})",
-                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                                fontSize: 14,
+                              ),
                             ),
                           ),
                         ),
@@ -181,7 +207,10 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                                       Expanded(
                                         child: Text(
                                           item["name"],
-                                          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.w600,
+                                            fontSize: 12,
+                                          ),
                                           textAlign: TextAlign.center,
                                           maxLines: 3,
                                           overflow: TextOverflow.ellipsis,
@@ -189,27 +218,45 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                                       ),
                                       const SizedBox(height: 6),
                                       if (item["daysLeft"] <= 0)
-                                        const Text("Expired", style: TextStyle(fontSize: 10, color: Colors.red, fontWeight: FontWeight.bold))
+                                        const Text(
+                                          "Expired",
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            color: Colors.red,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        )
                                       else if (item["daysLeft"] <= 2)
                                         Text(
                                           "${item["daysLeft"]} days",
-                                          style: const TextStyle(fontSize: 10, color: Colors.orange, fontWeight: FontWeight.bold),
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            color: Colors.orange,
+                                            fontWeight: FontWeight.bold,
+                                          ),
                                         )
                                       else
                                         Text(
                                           "${item["daysLeft"]} days",
-                                          style: const TextStyle(fontSize: 10, color: Colors.amber),
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            color: Colors.amber,
+                                          ),
                                         ),
                                       const SizedBox(height: 6),
                                       SizedBox(
                                         width: double.infinity,
                                         height: 32,
                                         child: ElevatedButton(
-                                          onPressed: () => _addToCart(item["name"], cartRef),
+                                          onPressed: () =>
+                                              _addToCart(item["name"], cartRef),
                                           style: ElevatedButton.styleFrom(
                                             padding: EdgeInsets.zero,
                                           ),
-                                          child: const Text("Add", style: TextStyle(fontSize: 11)),
+                                          child: const Text(
+                                            "Add",
+                                            style: TextStyle(fontSize: 11),
+                                          ),
                                         ),
                                       ),
                                     ],
@@ -230,23 +277,30 @@ class _ShoppingListScreenState extends State<ShoppingListScreen> {
                       alignment: Alignment.centerLeft,
                       child: Text(
                         "Shopping Cart",
-                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                        style: TextStyle(
+                          fontWeight: FontWeight.bold,
+                          fontSize: 14,
+                        ),
                       ),
                     ),
                   ),
 
                   Expanded(
                     child: cartItems.isEmpty
-                        ? const Center(
-                            child: Text("Cart is empty"),
-                          )
+                        ? const Center(child: Text("Cart is empty"))
                         : ListView(
                             padding: const EdgeInsets.symmetric(horizontal: 15),
                             children: cartItems.map((item) {
                               return Card(
                                 margin: const EdgeInsets.symmetric(vertical: 5),
                                 child: ListTile(
-                                  leading: const Text("→", style: TextStyle(fontSize: 16, color: Colors.grey)),
+                                  leading: const Text(
+                                    "→",
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      color: Colors.grey,
+                                    ),
+                                  ),
                                   title: Text(item["name"]),
                                   trailing: IconButton(
                                     icon: const Icon(Icons.delete, size: 18),

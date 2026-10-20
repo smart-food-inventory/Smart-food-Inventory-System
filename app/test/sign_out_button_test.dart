@@ -6,9 +6,7 @@ void main() {
   Future<void> pumpButton(WidgetTester tester) {
     return tester.pumpWidget(
       MaterialApp(
-        home: Scaffold(
-          appBar: AppBar(actions: const [SignOutButton()]),
-        ),
+        home: Scaffold(appBar: AppBar(actions: const [SignOutButton()])),
       ),
     );
   }

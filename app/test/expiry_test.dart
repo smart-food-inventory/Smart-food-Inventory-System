@@ -50,13 +50,23 @@ void main() {
   group('expirySortKey', () {
     test('orders soonest expiry first', () {
       final items = ['2026-10-01', '2026-09-12', '2026-09-20'];
-      items.sort((a, b) => expirySortKey(a, now: today).compareTo(expirySortKey(b, now: today)));
+      items.sort(
+        (a, b) => expirySortKey(
+          a,
+          now: today,
+        ).compareTo(expirySortKey(b, now: today)),
+      );
       expect(items, ['2026-09-12', '2026-09-20', '2026-10-01']);
     });
 
     test('sorts items with no usable date last', () {
       final items = ['', '2026-09-12', 'garbage', '2026-09-11'];
-      items.sort((a, b) => expirySortKey(a, now: today).compareTo(expirySortKey(b, now: today)));
+      items.sort(
+        (a, b) => expirySortKey(
+          a,
+          now: today,
+        ).compareTo(expirySortKey(b, now: today)),
+      );
       expect(items.take(2).toList(), ['2026-09-11', '2026-09-12']);
     });
   });

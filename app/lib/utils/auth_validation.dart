@@ -31,6 +31,7 @@ String messageForAuthCode(String code) {
     case 'invalid-email':
     case 'user-not-found':
     case 'wrong-password':
+    case 'invalid-login-credentials':
       return 'Incorrect email or password';
     case 'user-disabled':
       return 'That account has been disabled';
@@ -42,6 +43,14 @@ String messageForAuthCode(String code) {
       return 'That email already has an account. Try logging in';
     case 'weak-password':
       return 'Password must be at least 6 characters';
+    case 'unauthorized-domain':
+      return "Google sign-in isn't allowed from this web address yet";
+    case 'operation-not-allowed':
+      return 'This sign-in method is turned off for the app';
+    case 'popup-blocked':
+      return 'Allow pop-ups for this site, then try again';
+    case 'missing-email':
+      return 'Enter your email first';
     case 'popup-closed-by-user':
     case 'cancelled':
       return 'Sign-in cancelled';
