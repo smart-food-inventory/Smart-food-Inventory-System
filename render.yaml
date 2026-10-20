@@ -1,0 +1,14 @@
+# Render blueprint for the OCR server. See backend/DEPLOY.md.
+services:
+  - type: web
+    name: fridge-ocr
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /health
+    envVars:
+      - key: GOOGLE_VISION_API_KEY # optional; better reads on shiny/dot-matrix labels
+        sync: false
+      - key: OCR_TOKEN # optional; app and ESP32 must send the same value
+        sync: false

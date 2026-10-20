@@ -30,6 +30,17 @@ ESP32_URL = os.environ.get("ESP32_URL", "http://172.20.10.7/capture")       #CHA
 socket.setdefaulttimeout(5)
 
 app = Flask(__name__)
+# Optional shared token for a hosted server. When OCR_TOKEN is set, POST /ocr
+# must send the same value in the X-OCR-Token header (app and ESP32 do).
+OCR_TOKEN = os.environ.get("OCR_TOKEN", "").strip()
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB photos at most
+
+
+@app.before_request
+def _check_ocr_token():
+    if OCR_TOKEN and request.path == "/ocr" and request.method == "POST":
+        if request.headers.get("X-OCR-Token", "") != OCR_TOKEN:
+            return jsonify({"success": False, "message": "Missing or wrong OCR token"}), 401
 CORS(app)
 
 # ********** Settings, important ***************
@@ -622,6 +633,10 @@ def ocr_scan():
         attempts         = 0
 
         uploaded = _uploaded_image()   # None -> use the ESP32 camera
+        # A hosted server has no ESP32 on its network to pull from (ESP32_URL=none).
+        if uploaded is None and not ESP32_URL.startswith("http"):
+            return jsonify({"success": False,
+                            "message": "Send a photo of the label as the 'image' field."}), 400
 
         # One photo from the app needs one pass; the ESP32 gets a burst.
 
