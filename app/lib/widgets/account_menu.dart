@@ -39,9 +39,9 @@ class AccountMenuButton extends StatelessWidget {
     );
     if (choice == null || !context.mounted) return;
     if (choice == _AccountAction.linkFridge) {
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(builder: (_) => const LinkFridgeScreen()),
-      );
+      await Navigator.of(
+        context,
+      ).push(MaterialPageRoute<void>(builder: (_) => const LinkFridgeScreen()));
     } else {
       await _confirmAndSignOut(context);
     }

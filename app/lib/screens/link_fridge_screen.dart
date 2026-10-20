@@ -42,9 +42,8 @@ class _LinkFridgeScreenState extends State<LinkFridgeScreen> {
   String? _success;
 
   static Future<String?> _openScanner(BuildContext context) {
-    return Navigator.of(
-      context,
-    ).push<String>(MaterialPageRoute(builder: (_) => const _LinkScanner()));
+    return Navigator.of(context)
+        .push<String>(MaterialPageRoute(builder: (_) => const _LinkScanner()));
   }
 
   Future<void> _scanAndLink() async {

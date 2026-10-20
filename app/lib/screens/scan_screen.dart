@@ -116,15 +116,19 @@ class _CameraError extends StatelessWidget {
     final String message;
     switch (error.errorCode) {
       case MobileScannerErrorCode.permissionDenied:
-        message = 'Camera access was denied. Allow camera access for this '
+        message =
+            'Camera access was denied. Allow camera access for this '
             'app in your settings, then try again.';
       case MobileScannerErrorCode.unsupported:
         message = 'This device does not have a camera we can use.';
       default:
-        message = 'The camera could not start. Please try again.\n(${error.errorCode.name}: ${error.errorDetails?.message ?? ""})';
+        message =
+            'The camera could not start. Please try again.\n(${error.errorCode.name}: ${error.errorDetails?.message ?? ""})';
     }
 
-    debugPrint('Scanner error: ${error.errorCode.name} ${error.errorDetails?.message}');
+    debugPrint(
+      'Scanner error: ${error.errorCode.name} ${error.errorDetails?.message}',
+    );
     return ColoredBox(
       color: Colors.black,
       child: Center(
@@ -133,8 +137,11 @@ class _CameraError extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.no_photography_outlined,
-                  size: 56, color: Colors.white70),
+              const Icon(
+                Icons.no_photography_outlined,
+                size: 56,
+                color: Colors.white70,
+              ),
               const SizedBox(height: 16),
               Text(
                 message,

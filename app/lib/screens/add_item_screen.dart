@@ -202,16 +202,16 @@ class _AddItemScreenState extends State<AddItemScreen> {
 
   Future<void> _readLabel() async {
     // Tests inject readLabel; they always use the device path.
-    final source =
-        widget.readLabel != null ? 'device' : await _chooseLabelSource();
+    final source = widget.readLabel != null
+        ? 'device'
+        : await _chooseLabelSource();
     if (source == null || !mounted) return;
     setState(() {
       _readingLabel = true;
       _labelMessage = null;
     });
     final ReadLabel read = widget.readLabel ?? readExpirationFromLabel;
-    final result =
-        source == 'photo' ? await _readFromPhoto() : await read();
+    final result = source == 'photo' ? await _readFromPhoto() : await read();
     if (!mounted) return;
     setState(() {
       _readingLabel = false;

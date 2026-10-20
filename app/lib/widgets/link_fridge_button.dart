@@ -13,9 +13,8 @@ class LinkFridgeButton extends StatelessWidget {
       key: const Key('link_fridge_button'),
       tooltip: 'Link fridge',
       icon: const Icon(Icons.qr_code_2),
-      onPressed: () => Navigator.of(
-        context,
-      ).push(MaterialPageRoute(builder: (_) => const LinkFridgeScreen())),
+      onPressed: () => Navigator.of(context)
+          .push(MaterialPageRoute(builder: (_) => const LinkFridgeScreen())),
     );
   }
 }
