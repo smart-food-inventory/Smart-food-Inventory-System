@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/label_reader.dart';
 import '../services/product_lookup.dart';
@@ -200,12 +201,17 @@ class _AddItemScreenState extends State<AddItemScreen> {
   }
 
   Future<void> _readLabel() async {
+    // Tests inject readLabel; they always use the device path.
+    final source =
+        widget.readLabel != null ? 'device' : await _chooseLabelSource();
+    if (source == null || !mounted) return;
     setState(() {
       _readingLabel = true;
       _labelMessage = null;
     });
     final ReadLabel read = widget.readLabel ?? readExpirationFromLabel;
-    final result = await read();
+    final result =
+        source == 'photo' ? await _readFromPhoto() : await read();
     if (!mounted) return;
     setState(() {
       _readingLabel = false;
@@ -216,6 +222,49 @@ class _AddItemScreenState extends State<AddItemScreen> {
         _labelMessage = result.message;
       }
     });
+  }
+
+  /// Asks where to read the date from: a phone photo or the fridge camera.
+  Future<String?> _chooseLabelSource() {
+    return showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo of the date'),
+              onTap: () => Navigator.pop(context, 'photo'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.kitchen_outlined),
+              title: const Text('Use the fridge camera'),
+              onTap: () => Navigator.pop(context, 'device'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Opens the camera, then sends the photo to the OCR backend.
+  Future<LabelReadResult> _readFromPhoto() async {
+    try {
+      final photo = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1600,
+        imageQuality: 85,
+      );
+      if (photo == null) {
+        return const LabelReadResult(message: 'No photo taken.');
+      }
+      return await readExpirationFromPhoto(await photo.readAsBytes());
+    } catch (_) {
+      return const LabelReadResult(
+        message: 'Could not open the camera. Enter the date instead.',
+      );
+    }
   }
 
   Future<void> _pickDate() async {
