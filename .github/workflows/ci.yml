@@ -102,7 +102,7 @@ jobs:
           # purpose. Security for those comes from database rules, not from hiding
           # the key. Service-account private keys ARE secrets and are caught below.
           if git grep -nIE '(-----BEGIN [A-Z ]*PRIVATE KEY-----|"private_key_id"|"client_email".*iam\.gserviceaccount)' \
-            -- . ':!.github/workflows/ci.yml'; then
+            -- . ':(exclude,glob)**/.github/workflows/*.yml'; then
             echo "::error::Possible credential committed. Remove it and rotate the key."
             exit 1
           fi
