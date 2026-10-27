@@ -56,7 +56,8 @@ OPENAI_PROMPT = (
     'Ignore manufacture/packed/lot dates and codes. '
     'Answer with exactly one line: EXP YYYY-MM-DD . '
     'If only month and year are printed, use the last day of that month. '
-    'If you cannot see an expiration date, answer exactly: NONE'
+    'If the only date printed is a manufacture or packed date, answer exactly: MFG YYYY-MM-DD . '
+    'If you cannot see any date, answer exactly: NONE'
 )
 
 _lock = threading.Lock()

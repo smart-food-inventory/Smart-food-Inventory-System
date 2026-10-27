@@ -222,6 +222,9 @@ class _AddItemScreenState extends State<AddItemScreen> {
         _labelMessage = result.message;
       }
     });
+    // A label with only a manufacture date: the message is shown, and the
+    // date picker opens so the expiration date can be typed in (#17).
+    if (result.manufactureOnly) await _pickDate();
   }
 
   /// Asks where to read the date from: a phone photo or the fridge camera.
@@ -444,15 +447,6 @@ class _AddItemScreenState extends State<AddItemScreen> {
                   ),
                   const SizedBox(height: 16),
                   _buildDateField(),
-                  if (_labelMessage != null) ...[
-                    const SizedBox(height: 10),
-                    _Notice(
-                      key: const Key('add_item_notice'),
-                      text: _labelMessage!,
-                      color: Ft.warn,
-                      background: Ft.warnSoft,
-                    ),
-                  ],
                   if (_error != null) ...[
                     const SizedBox(height: 12),
                     Row(
@@ -646,65 +640,95 @@ class _AddItemScreenState extends State<AddItemScreen> {
 
   Widget _buildDateField() {
     final canReadLabel = _mode != AddMode.produce;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            const Expanded(
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Ft.card,
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        border: Border.all(color: Ft.borderSoft),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Expiration Date', style: Ft.label),
+          const SizedBox(height: 8),
+          InkWell(
+            key: const Key('add_item_date'),
+            onTap: _pickDate,
+            borderRadius: BorderRadius.circular(Ft.radiusSmall),
+            child: InputDecorator(
+              decoration: Ft.input(icon: Icons.calendar_today_outlined),
               child: Text(
-                'Expiration Date',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Ft.label,
-              ),
-            ),
-            if (canReadLabel)
-              TextButton.icon(
-                key: const Key('add_item_read_label'),
-                onPressed: _readingLabel ? null : _readLabel,
-                style: TextButton.styleFrom(
-                  foregroundColor: Ft.greenDark,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  minimumSize: const Size(0, 30),
+                _expiration == null
+                    ? 'Select a date'
+                    : displayDate(_expiration!),
+                style: TextStyle(
+                  fontSize: 15,
+                  color: _expiration == null ? Ft.mutedLight : Ft.ink,
+                  fontWeight: _expiration == null
+                      ? FontWeight.w400
+                      : FontWeight.w600,
                 ),
-                icon: _readingLabel
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.document_scanner_outlined, size: 16),
-                label: Text(
-                  _readingLabel ? 'Reading...' : 'Read from label',
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        InkWell(
-          key: const Key('add_item_date'),
-          onTap: _pickDate,
-          borderRadius: BorderRadius.circular(Ft.radiusSmall),
-          child: InputDecorator(
-            decoration: Ft.input(icon: Icons.calendar_today_outlined),
-            child: Text(
-              _expiration == null ? 'Select a date' : displayDate(_expiration!),
-              style: TextStyle(
-                fontSize: 15,
-                color: _expiration == null ? Ft.mutedLight : Ft.ink,
-                fontWeight: _expiration == null
-                    ? FontWeight.w400
-                    : FontWeight.w600,
               ),
             ),
           ),
+          if (canReadLabel) ...[
+            const SizedBox(height: 12),
+            _readLabelButton(),
+            if (_labelMessage == null && _expiration == null) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Hold the printed date close and steady, or pick it by hand.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Ft.muted, fontSize: 12.5),
+              ),
+            ],
+          ],
+          if (_labelMessage != null) ...[
+            const SizedBox(height: 10),
+            _Notice(
+              key: const Key('add_item_notice'),
+              text: _labelMessage!,
+              color: Ft.warn,
+              background: Ft.warnSoft,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Full-width button that reads the date off the package label.
+  Widget _readLabelButton() {
+    return SizedBox(
+      height: 48,
+      child: FilledButton.icon(
+        key: const Key('add_item_read_label'),
+        onPressed: _readingLabel ? null : _readLabel,
+        style: FilledButton.styleFrom(
+          backgroundColor: Ft.greenSoft,
+          foregroundColor: Ft.greenDark,
+          disabledBackgroundColor: Ft.greenSoft,
+          disabledForegroundColor: Ft.greenDark,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          ),
+          textStyle: const TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.w700,
+          ),
         ),
-      ],
+        icon: _readingLabel
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.document_scanner_outlined, size: 20),
+        label: Text(
+          _readingLabel ? 'Reading...' : 'Read the date from the label',
+        ),
+      ),
     );
   }
 }
