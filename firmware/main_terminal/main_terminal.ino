@@ -42,6 +42,7 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <time.h>
+#include <Preferences.h>
 
 #include "secrets.h"   // WiFi + Firebase credentials (NOT committed - copy secrets.example.h)
 // OCR server that reads the expiration date from a photo (backend/app.py /ocr).
@@ -62,8 +63,55 @@
 // WIFI
 // ======================================================
 
-const char* ssid = SECRET_WIFI_SSID;
-const char* password = SECRET_WIFI_PASSWORD;
+// Wi-Fi comes from the fridge screen (it asks for it with "WIFI?" and the screen
+// answers with the network it is on). The last one is saved, so it survives a
+// restart. secrets.h is only the fallback for the very first start.
+String wifiSsid = SECRET_WIFI_SSID;
+String wifiPass = SECRET_WIFI_PASSWORD;
+Preferences wifiPrefs;
+
+void loadSavedWiFi() {
+  wifiPrefs.begin("wifi", true);
+  String s = wifiPrefs.getString("ssid", "");
+  String p = wifiPrefs.getString("pass", "");
+  wifiPrefs.end();
+  if (s.length()) {
+    wifiSsid = s;
+    wifiPass = p;
+    Serial.println("Using saved Wi-Fi from the screen: " + wifiSsid);
+  }
+}
+
+String hexDecode(const String &h) {
+  String out;
+  for (unsigned i = 0; i + 1 < h.length(); i += 2) {
+    char b[3] = {h[i], h[i + 1], 0};
+    out += (char)strtol(b, nullptr, 16);
+  }
+  return out;
+}
+
+// "WIFI:<ssid hex>:<password hex>" from the screen.
+void handleWiFiFromScreen(const String &msg) {
+  int sep = msg.indexOf(':', 5);
+  if (sep < 0) return;
+  String s = hexDecode(msg.substring(5, sep));
+  String p = hexDecode(msg.substring(sep + 1));
+  if (!s.length()) return;
+  bool same = (s == wifiSsid && p == wifiPass);
+  if (same && WiFi.status() == WL_CONNECTED) return;
+  wifiSsid = s;
+  wifiPass = p;
+  wifiPrefs.begin("wifi", false);
+  wifiPrefs.putString("ssid", s);
+  wifiPrefs.putString("pass", p);
+  wifiPrefs.end();
+  Serial.println("[WIFI] got network from the screen: " + s + " - connecting");
+  WiFi.disconnect();
+  WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+}
+
+
 
 WiFiServer server(80);
 
@@ -629,6 +677,7 @@ void uploadBMEData() {
 #define CS_PIN 10
 
 Arducam_Mega cam(CS_PIN);
+bool camOk = true;  // false when the camera did not start
 
 uint8_t buf[128];
 
@@ -657,8 +706,67 @@ const int scanCooldown = 3000;
 
 HardwareSerial PanelSerial(2);
 
-#define PANEL_RX 5
-#define PANEL_TX 4
+// Render's free plan puts the OCR server to sleep after ~15 min idle, and the
+// first request then waits ~50 s. Ping it every 10 min (and right after Wi-Fi
+// connects) from a background task, so "Read date" never hits a sleeping server.
+void ocrKeepAliveTask(void *) {
+  unsigned long last = 0;
+  bool first = true;
+  for (;;) {
+    if (WiFi.status() == WL_CONNECTED && (first || millis() - last > 10UL * 60UL * 1000UL)) {
+      String url = SECRET_OCR_URL;
+      int cut = url.lastIndexOf("/ocr");
+      if (cut > 0) url = url.substring(0, cut);
+      url += "/health";
+      WiFiClientSecure c;
+      c.setInsecure();
+      HTTPClient h;
+      if (h.begin(c, url)) {
+        h.setTimeout(60000);
+        int code = h.GET();
+        Serial.printf("[OCR] keep-alive %s -> %d\n", url.c_str(), code);
+        h.end();
+      }
+      last = millis();
+      first = false;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5000));
+  }
+}
+
+// While Wi-Fi is down, ask the screen for its network every 5 s.
+void askScreenForWiFi() {
+  static unsigned long lastAsk = 0;
+  static bool wasConnected = false;
+  bool up = WiFi.status() == WL_CONNECTED;
+  if (up && !wasConnected) {
+    Serial.print("[WIFI] connected to " + wifiSsid + ", IP ");
+    Serial.println(WiFi.localIP());
+  }
+  wasConnected = up;
+  static unsigned long lastIp = 0;
+  if (up && millis() - lastIp > 5000) {   // the screen uses this for its camera view
+    lastIp = millis();
+    PanelSerial.println("MAINIP:" + WiFi.localIP().toString());
+  }
+  if (up || millis() - lastAsk < 5000) return;
+  lastAsk = millis();
+  PanelSerial.println("WIFI?");
+}
+
+// The screen's yellow/white wires go to the breakout board's screw terminals.
+// If the screen doesn't answer a scan (SCAN_OK), the next pin pair is tried,
+// and the one that works is kept.
+const int PANEL_PINS[][2] = {   // {TX, RX}
+  {2, 42}, {42, 2}, {41, 42}, {42, 41}, {4, 5}, {5, 4}
+};
+const int PANEL_PIN_SETS = sizeof(PANEL_PINS) / sizeof(PANEL_PINS[0]);
+int panelPinSet = 0;
+int panelTx = PANEL_PINS[0][0];
+int panelRx = PANEL_PINS[0][1];
+String unackedScan = "";        // last code sent to the screen, not confirmed yet
+unsigned long scanSentAt = 0;
+int scanSwapTries = 0;
 
 String panelBuffer = "";
 
@@ -689,6 +797,16 @@ void doFocus() {
   focusDone = true;
 }
 
+// Focus again on whatever is in front of the camera right now
+// (a label is usually much closer than whatever was there at startup).
+void refocus() {
+  if (!camOk) return;
+  Serial.println("Refocusing...");
+  cam.setAutoFocus(0x02);
+  delay(900);
+  cam.setAutoFocus(0x00);
+}
+
 // ======================================================
 // IMAGE CAPTURE
 // ======================================================
@@ -697,39 +815,31 @@ void sendImage(
   WiFiClient &client,
   int mode
 ) {
+  if (!camOk) {
+    client.println("HTTP/1.1 503 Service Unavailable");
+    client.println("Content-Type: text/plain");
+    client.println();
+    client.println("Camera did not start");
+    return;
+  }
   digitalWrite(LED_PIN, HIGH);
-  delay(500);
-
-  cam.takePicture(
-    CAM_IMAGE_MODE_QVGA,
-    CAM_IMAGE_PIX_FMT_JPG
-  );
-
-  delay(50);
 
   if (mode == 0) {
-    cam.takePicture(
-      CAM_IMAGE_MODE_QVGA,
-      CAM_IMAGE_PIX_FMT_JPG
-    );
-  }
-  else if (mode == 1) {
-    cam.takePicture(
-      CAM_IMAGE_MODE_VGA,
-      CAM_IMAGE_PIX_FMT_JPG
-    );
-  }
-  else {
-    cam.takePicture(
-      CAM_IMAGE_MODE_UXGA,
-      CAM_IMAGE_PIX_FMT_JPG
-    );
+    // Live preview for the fridge screen: one quick 320x240 frame, no refocus.
+    cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);
+  } else {
+    refocus();
+    delay(300);
+    cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);   // exposure settles
+    delay(50);
+    cam.takePicture(mode == 1 ? CAM_IMAGE_MODE_VGA : CAM_IMAGE_MODE_UXGA,
+                    CAM_IMAGE_PIX_FMT_JPG);
   }
 
   uint32_t len =
     cam.getTotalLength();
 
-  if (len < 2000 || len > 250000) {
+  if (len < 500 || len > 250000) {
     Serial.println("BAD FRAME");
 
     client.println(
@@ -798,6 +908,10 @@ bool isIsoDate(const String &s) {
 // field "image" (the same request the phone app sends).
 // Returns the date as "YYYY-MM-DD", or "" when none was found.
 String readDateFromCamera() {
+  if (!camOk) {
+    Serial.println("[OCR] camera did not start");
+    return "";
+  }
   String url = SECRET_OCR_URL;
   if (!url.length()) {
     Serial.println("[OCR] SECRET_OCR_URL is not set in secrets.h");
@@ -824,10 +938,12 @@ String readDateFromCamera() {
 
   // The first frame lets exposure settle; the second one is sent.
   digitalWrite(LED_PIN, HIGH);
+  refocus();
+  PanelSerial.println("DATE_BUSY");
   delay(300);
-  cam.takePicture(CAM_IMAGE_MODE_UXGA, CAM_IMAGE_PIX_FMT_JPG);
+  cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);   // quick frame: exposure settles
   delay(50);
-  cam.takePicture(CAM_IMAGE_MODE_UXGA, CAM_IMAGE_PIX_FMT_JPG);
+  cam.takePicture(CAM_IMAGE_MODE_HD, CAM_IMAGE_PIX_FMT_JPG);     // 1280x720, sent to the OCR server
   uint32_t len = cam.getTotalLength();
   if (len < 2000 || len > 600000) {
     Serial.printf("[OCR] bad frame (%lu bytes)\n", (unsigned long)len);
@@ -873,6 +989,8 @@ String readDateFromCamera() {
       n += piece;
       left -= piece;
     }
+    static unsigned long upBeat = 0;
+    if (millis() - upBeat >= 1000) { upBeat = millis(); PanelSerial.println("DATE_BUSY"); }
     if (net->write(out, n) != n) {
       Serial.println("[OCR] upload failed");
       net->stop();
@@ -884,7 +1002,12 @@ String readDateFromCamera() {
   // Wait for the answer. A hosted server that was asleep can take ~50 s.
   String resp;
   unsigned long deadline = millis() + 70000;
+  unsigned long lastBeat = 0;
   while ((net->connected() || net->available()) && (long)(deadline - millis()) > 0) {
+    if (millis() - lastBeat >= 1000) {   // keep the screen from giving up on us
+      lastBeat = millis();
+      PanelSerial.println("DATE_BUSY");
+    }
     if (net->available()) {
       char c = net->read();
       if (resp.length() < 4000) resp += c;
@@ -958,6 +1081,9 @@ void handleBarcode() {
       // household (users/<uid>/fridge_items). The old direct upload to the
       // shared /fridge_items path is blocked by the per-user database rules.
       PanelSerial.println("SCAN:" + barcode);
+      unackedScan = barcode;
+      scanSentAt = millis();
+      scanSwapTries = 0;
       if (OCR_AFTER_SCAN) {
         pendingPhotoCode = barcode;
         photoPending = true;
@@ -1003,12 +1129,24 @@ void handlePanelUART() {
 
     if (c == '\n' || c == '\r') {
       if (panelBuffer.length() > 0) {
-        Serial.print(
+        if (!panelBuffer.startsWith("WIFI:")) {
+          Serial.print(
           "UART <- CrowPanel: "
         );
 
         Serial.println(panelBuffer);
+        }
 
+        if (panelBuffer == "FOCUS") {
+          refocus();   // the screen opened its camera view
+        }
+        if (panelBuffer.startsWith("WIFI:")) {
+          handleWiFiFromScreen(panelBuffer);
+        }
+        if (panelBuffer == "SCAN_OK") {
+          unackedScan = "";
+          Serial.printf("Screen got the scan (TX=GPIO%d RX=GPIO%d)\n", panelTx, panelRx);
+        }
         if (panelBuffer.startsWith("PHOTO:")) {
           // "Read date" was tapped on the fridge screen.
           pendingPhotoCode = panelBuffer.substring(6);
@@ -1034,7 +1172,7 @@ void handlePanelUART() {
     else if (c >= 32 && c <= 126) {
       panelBuffer += c;
 
-      if (panelBuffer.length() > 100)
+      if (panelBuffer.length() > 300)
         panelBuffer = "";
     }
   }
@@ -1048,20 +1186,31 @@ void connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
 
+  loadSavedWiFi();
   WiFi.begin(
-    ssid,
-    password
+    wifiSsid.c_str(),
+    wifiPass.c_str()
   );
 
   Serial.print(
     "Connecting to Wi-Fi"
   );
 
+  // Give up after 20 s so the scanner still works without Wi-Fi
+  // (the screen does the lookup and saving). Wi-Fi keeps retrying by itself.
+  unsigned long wifiStart = millis();
   while (
-    WiFi.status() != WL_CONNECTED
+    WiFi.status() != WL_CONNECTED &&
+    millis() - wifiStart < 20000
   ) {
     delay(300);
     Serial.print(".");
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println();
+    Serial.println("WiFi NOT connected - check SECRET_WIFI_SSID / PASSWORD in secrets.h");
+    WiFi.setAutoReconnect(true);
+    return;
   }
 
   Serial.println();
@@ -1095,6 +1244,8 @@ void connectWiFi() {
 void setup() {
   Serial.begin(115200);
   delay(1000);
+  // Why did we (re)start? 1=power on, 3=software, 4=crash, 6/7=watchdog, 9=brownout (power dip)
+  Serial.printf("Reset reason: %d\n", (int)esp_reset_reason());
 
   // ====================================================
   // CAMERA
@@ -1120,16 +1271,14 @@ void setup() {
   SPI.setFrequency(1000000);
 
   if (cam.begin() != 0) {
-    Serial.println("CAM FAIL");
-
-    while (1);
+    // Keep going: the barcode scanner and the screen still work without it.
+    Serial.println("CAM FAIL - continuing without the camera");
+    camOk = false;
+  } else {
+    tuneCamera();
+    delay(1000);
+    doFocus();
   }
-
-  tuneCamera();
-
-  delay(1000);
-
-  doFocus();
 
   // ====================================================
   // BARCODE
@@ -1149,14 +1298,14 @@ void setup() {
   PanelSerial.begin(
     115200,
     SERIAL_8N1,
-    PANEL_RX,
-    PANEL_TX
+    panelRx,
+    panelTx
   );
 
   Serial.println();
   Serial.println("CrowPanel UART READY");
-  Serial.println("TX = GPIO4");
-  Serial.println("RX = GPIO5");
+  Serial.printf("TX = GPIO%d\n", panelTx);
+  Serial.printf("RX = GPIO%d\n", panelRx);
 
   // ====================================================
   // WIFI
@@ -1177,15 +1326,10 @@ void setup() {
     Serial.println(
       "ERROR: ESP-NOW initialization failed!"
     );
-
-    while (1) {
-      delay(1000);
-    }
+    // Keep going: scanning still works without the sensor link.
+  } else {
+    esp_now_register_recv_cb(OnDataRecv);
   }
-
-  esp_now_register_recv_cb(
-    OnDataRecv
-  );
 
   Serial.println(
     "ESP-NOW receiver READY."
@@ -1200,6 +1344,7 @@ void setup() {
   // ====================================================
 
   server.begin();
+  if (strlen(SECRET_OCR_URL)) xTaskCreatePinnedToCore(ocrKeepAliveTask, "ocrAlive", 12288, NULL, 1, NULL, 0);
 
   Serial.println();
   Serial.println("==============================");
@@ -1211,7 +1356,28 @@ void setup() {
 // LOOP
 // ======================================================
 
+// No SCAN_OK from the screen: the TX/RX wires may be the other way round.
+void checkScanAck() {
+  if (!unackedScan.length() || millis() - scanSentAt < 1500) return;
+  if (scanSwapTries < PANEL_PIN_SETS - 1) {
+    scanSwapTries++;
+    PanelSerial.end();
+    panelPinSet = (panelPinSet + 1) % PANEL_PIN_SETS;
+    panelTx = PANEL_PINS[panelPinSet][0];
+    panelRx = PANEL_PINS[panelPinSet][1];
+    PanelSerial.begin(115200, SERIAL_8N1, panelRx, panelTx);
+    Serial.printf("[PANEL] no answer - trying TX=GPIO%d RX=GPIO%d, resending\n", panelTx, panelRx);
+    PanelSerial.println("SCAN:" + unackedScan);
+    scanSentAt = millis();
+  } else {
+    Serial.println("[PANEL] the screen did not answer on any pin pair - check the yellow/white wires");
+    unackedScan = "";
+  }
+}
+
 void loop() {
+  checkScanAck();
+  askScreenForWiFi();
   // BME688
   uploadBMEData();
 
@@ -1226,8 +1392,15 @@ void loop() {
     server.available();
 
   if (client) {
-    while (!client.available())
+    // Don't wait forever: browsers sometimes open a connection and send nothing,
+    // which used to freeze the whole main terminal (scanner included).
+    unsigned long reqStart = millis();
+    while (!client.available() && client.connected() && millis() - reqStart < 2000)
       delay(1);
+    if (!client.available()) {
+      client.stop();
+      return;
+    }
 
     String req =
       client.readStringUntil('\r');
@@ -1246,6 +1419,10 @@ void loop() {
       client.println(
         "<a href='/capture'>CAPTURE</a>"
       );
+    }
+    else if (req.indexOf("/preview") >= 0) {
+      sendImage(client, 0);
+      client.stop();
     }
     else if (
       req.indexOf("/capture") >= 0
