@@ -48,12 +48,13 @@ def azure_endpoint() -> str:
     return _env('AZURE_OPENAI_ENDPOINT').rstrip('/')
 
 
-OPENAI_MAX_SIDE = 1024          # smaller photo = fewer tokens; dates stay readable
+OPENAI_MAX_SIDE = 1600          # small print (a 6 vs a 0 in the year) needs the extra pixels
 
 OPENAI_PROMPT = (
     'This is a photo of a food package. Find the EXPIRATION date printed on it '
     '(EXP, BEST BY, BEST IF USED BY, USE BY, SELL BY, BB, ENJOY BY, CADUCIDAD...). '
     'Ignore manufacture/packed/lot dates and codes. '
+    'Read every digit one at a time and copy them exactly as printed; the year is easy to misread. '
     'Answer with exactly one line: EXP YYYY-MM-DD . '
     'If only month and year are printed, use the last day of that month. '
     'If the only date printed is a manufacture or packed date, answer exactly: MFG YYYY-MM-DD . '

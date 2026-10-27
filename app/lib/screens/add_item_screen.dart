@@ -110,6 +110,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       // The hosted label reader sleeps when idle; wake it while the user
       // fills in the form so the date read is quick.
       unawaited(warmUpLabelReader());
+      warmUpDateCamera();
     }
   }
 
