@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 
 import cv2
 
-TIMEOUT = 20   # seconds
+TIMEOUT = 45   # seconds; the model router can take 20+ s when it picks a slow model
 
 # ------------------------------------------------------------------ OpenAI
 OPENAI_URL = 'https://api.openai.com/v1/chat/completions'
@@ -48,7 +48,7 @@ def azure_endpoint() -> str:
     return _env('AZURE_OPENAI_ENDPOINT').rstrip('/')
 
 
-OPENAI_MAX_SIDE = 1600          # small print (a 6 vs a 0 in the year) needs the extra pixels
+OPENAI_MAX_SIDE = 1024          # smaller photo = fewer tokens; dates stay readable
 
 OPENAI_PROMPT = (
     'This is a photo of a food package. Find the EXPIRATION date printed on it '
