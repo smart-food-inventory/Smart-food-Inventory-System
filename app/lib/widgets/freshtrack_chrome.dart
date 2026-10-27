@@ -42,31 +42,36 @@ class FreshTrackTopBar extends StatelessWidget {
       children: [
         const FreshTrackLogo(),
         const SizedBox(width: 10),
-        const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'FreshTrack',
-              style: TextStyle(
-                fontSize: 19,
-                height: 1.1,
-                fontWeight: FontWeight.w800,
-                color: Ft.ink,
-                letterSpacing: -0.3,
-              ),
+        Expanded(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'FreshTrack',
+                  style: TextStyle(
+                    fontSize: 19,
+                    height: 1.1,
+                    fontWeight: FontWeight.w800,
+                    color: Ft.ink,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                Text(
+                  'FRIDGE',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: Ft.muted,
+                    letterSpacing: 1.4,
+                  ),
+                ),
+              ],
             ),
-            Text(
-              'FRIDGE',
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                color: Ft.mutedLight,
-                letterSpacing: 1.4,
-              ),
-            ),
-          ],
+          ),
         ),
-        const Spacer(),
         _Bell(hasAlerts: hasAlerts),
         if (trailing != null) trailing!,
         const SizedBox(width: 6),
@@ -162,12 +167,16 @@ class FtPill extends StatelessWidget {
             Icon(icon, size: 12, color: foreground),
             const SizedBox(width: 4),
           ],
-          Text(
-            text,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: foreground,
+          Flexible(
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: foreground,
+              ),
             ),
           ),
         ],

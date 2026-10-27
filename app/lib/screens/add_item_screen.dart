@@ -1,8 +1,8 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../services/label_reader.dart';
 import '../services/product_lookup.dart';
@@ -10,6 +10,7 @@ import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/item_validation.dart';
 import '../widgets/freshtrack_chrome.dart';
+import 'date_camera_screen.dart';
 import 'scan_screen.dart';
 
 typedef SaveItem = Future<void> Function(Map<String, Object?> item);
@@ -201,17 +202,23 @@ class _AddItemScreenState extends State<AddItemScreen> {
   }
 
   Future<void> _readLabel() async {
-    // Tests inject readLabel; they always use the device path.
-    final source = widget.readLabel != null
-        ? 'device'
-        : await _chooseLabelSource();
-    if (source == null || !mounted) return;
+    // Tests inject readLabel; they always use the fridge-camera path.
+    Uint8List? photo;
+    if (widget.readLabel == null) {
+      final shot = await Navigator.of(context).push<Uint8List>(
+        MaterialPageRoute(builder: (_) => const DateCameraScreen()),
+      );
+      if (shot == null || !mounted) return;
+      if (shot.isNotEmpty) photo = shot;
+    }
     setState(() {
       _readingLabel = true;
       _labelMessage = null;
     });
     final ReadLabel read = widget.readLabel ?? readExpirationFromLabel;
-    final result = source == 'photo' ? await _readFromPhoto() : await read();
+    final result = photo != null
+        ? await readExpirationFromPhoto(photo)
+        : await read();
     if (!mounted) return;
     setState(() {
       _readingLabel = false;
@@ -225,49 +232,6 @@ class _AddItemScreenState extends State<AddItemScreen> {
     // A label with only a manufacture date: the message is shown, and the
     // date picker opens so the expiration date can be typed in (#17).
     if (result.manufactureOnly) await _pickDate();
-  }
-
-  /// Asks where to read the date from: a phone photo or the fridge camera.
-  Future<String?> _chooseLabelSource() {
-    return showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('Take a photo of the date'),
-              onTap: () => Navigator.pop(context, 'photo'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.kitchen_outlined),
-              title: const Text('Use the fridge camera'),
-              onTap: () => Navigator.pop(context, 'device'),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// Opens the camera, then sends the photo to the OCR backend.
-  Future<LabelReadResult> _readFromPhoto() async {
-    try {
-      final photo = await ImagePicker().pickImage(
-        source: ImageSource.camera,
-        maxWidth: 1600,
-        imageQuality: 85,
-      );
-      if (photo == null) {
-        return const LabelReadResult(message: 'No photo taken.');
-      }
-      return await readExpirationFromPhoto(await photo.readAsBytes());
-    } catch (_) {
-      return const LabelReadResult(
-        message: 'Could not open the camera. Enter the date instead.',
-      );
-    }
   }
 
   Future<void> _pickDate() async {
@@ -288,10 +252,13 @@ class _AddItemScreenState extends State<AddItemScreen> {
   }
 
   /// Validates and saves. Returns the saved name, or null if it did not save.
-  Future<String?> _save() async {
+  ///
+  /// With [withoutDate] the item is saved with no expiration date and shows
+  /// "Needs date" on the Inventory-Screen until one is added (#16).
+  Future<String?> _save({bool withoutDate = false}) async {
     final error = validateNewItem(
       name: _name.text,
-      expiration: _expiration,
+      expiration: withoutDate ? _expiration ?? _today : _expiration,
       now: _today,
     );
     if (error != null) {
@@ -303,7 +270,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
     final item = <String, Object?>{
       'name': name,
       'fullness': _fullness,
-      'expiration': isoDate(_expiration!),
+      'expiration': _expiration == null ? '' : isoDate(_expiration!),
       'type': _mode.type,
       'barcode': _mode == AddMode.barcode ? _barcode : '',
     };
@@ -328,10 +295,10 @@ class _AddItemScreenState extends State<AddItemScreen> {
     return name;
   }
 
-  Future<void> _saveAndClose() async {
+  Future<void> _saveAndClose({bool withoutDate = false}) async {
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
-    final name = await _save();
+    final name = await _save(withoutDate: withoutDate);
     if (name == null) return;
     messenger.showSnackBar(
       SnackBar(content: Text('$name added to your fridge')),
@@ -449,25 +416,28 @@ class _AddItemScreenState extends State<AddItemScreen> {
                   _buildDateField(),
                   if (_error != null) ...[
                     const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.error_outline,
-                          size: 16,
-                          color: Ft.danger,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            _error!,
-                            key: const Key('add_item_error'),
-                            style: const TextStyle(
-                              color: Ft.danger,
-                              fontSize: 13,
+                    Semantics(
+                      liveRegion: true,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline,
+                            size: 16,
+                            color: Ft.danger,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _error!,
+                              key: const Key('add_item_error'),
+                              style: const TextStyle(
+                                color: Ft.danger,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ],
@@ -516,6 +486,14 @@ class _AddItemScreenState extends State<AddItemScreen> {
                 ),
               ),
             ),
+            if (_expiration == null)
+              TextButton(
+                key: const Key('add_item_save_no_date'),
+                onPressed: _saving
+                    ? null
+                    : () => _saveAndClose(withoutDate: true),
+                child: const Text('Save without a date'),
+              ),
             if (_session.isNotEmpty) ...[
               const SizedBox(height: 18),
               Text(
@@ -664,7 +642,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
                     : displayDate(_expiration!),
                 style: TextStyle(
                   fontSize: 15,
-                  color: _expiration == null ? Ft.mutedLight : Ft.ink,
+                  color: _expiration == null ? Ft.muted : Ft.ink,
                   fontWeight: _expiration == null
                       ? FontWeight.w400
                       : FontWeight.w600,
@@ -1006,7 +984,7 @@ class _ProductCardState extends State<_ProductCard> {
           const SizedBox(height: 6),
           const Text(
             'Product data from Open Food Facts',
-            style: TextStyle(fontSize: 10, color: Ft.mutedLight),
+            style: TextStyle(fontSize: 10, color: Ft.muted),
           ),
         ],
       ),

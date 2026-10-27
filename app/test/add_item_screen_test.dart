@@ -230,4 +230,37 @@ void main() {
     expect(find.text('ADDED THIS SESSION (1)'), findsOneWidget);
     expect(find.text('Select a date'), findsOneWidget);
   });
+
+  testWidgets('#16: an item can be saved without a date', (tester) async {
+    await open(tester);
+    await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('add_item_name')), 'Soup');
+    await tester.tap(find.byKey(const Key('add_item_save_no_date')));
+    await tester.pumpAndSettle();
+
+    expect(saved.single['name'], 'Soup');
+    expect(saved.single['expiration'], '');
+    expect(find.text('Soup added to your fridge'), findsOneWidget);
+  });
+
+  testWidgets('#16: saving without a date still needs a name', (tester) async {
+    await open(tester);
+    await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('add_item_save_no_date')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Please enter an item name'), findsOneWidget);
+    expect(saved, isEmpty);
+  });
+
+  testWidgets('#16: the no-date button goes away once a date is picked', (
+    tester,
+  ) async {
+    await open(tester);
+    expect(find.byKey(const Key('add_item_save_no_date')), findsOneWidget);
+    await pickTodayInPicker(tester);
+    expect(find.byKey(const Key('add_item_save_no_date')), findsNothing);
+  });
 }

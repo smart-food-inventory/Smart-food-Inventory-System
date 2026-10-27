@@ -4,6 +4,7 @@ import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
 import '../utils/inventory.dart';
+import '../utils/item_validation.dart';
 import '../widgets/freshtrack_chrome.dart';
 import '../widgets/link_fridge_button.dart';
 import '../widgets/sign_out_button.dart';
@@ -206,8 +207,24 @@ class _FridgeViewState extends State<FridgeView> {
       now: widget.now,
       onEaten: () => widget.onEaten(item),
       onEdit: () => _showEditSheet(item),
+      onAddDate: () => _addDate(item),
       onDelete: () => widget.onDelete(item),
     );
+  }
+
+  /// Lets the user fill in a missing date straight from the list (#16).
+  Future<void> _addDate(InventoryItem item) async {
+    final today = widget.now ?? DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime(today.year, today.month, today.day),
+      firstDate: DateTime(today.year, today.month, today.day),
+      lastDate: DateTime(2100),
+      helpText: 'Expiration date',
+    );
+    if (picked != null) {
+      widget.onUpdate(item, {'expiration': isoDate(picked)});
+    }
   }
 
   Future<void> _showEditSheet(InventoryItem item) async {
@@ -293,38 +310,43 @@ class _StatCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(Ft.radius),
-        boxShadow: background == Colors.white ? Ft.cardShadow : null,
-      ),
-      child: Column(
-        children: [
-          Icon(icon, size: 18, color: accent),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              color: foreground,
+    return Semantics(
+      container: true,
+      label: '$label: $value',
+      excludeSemantics: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(Ft.radius),
+          boxShadow: background == Colors.white ? Ft.cardShadow : null,
+        ),
+        child: Column(
+          children: [
+            Icon(icon, size: 18, color: accent),
+            const SizedBox(height: 4),
+            Text(
+              value,
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: foreground,
+              ),
             ),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 9.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
-              color: foreground.withValues(alpha: 0.8),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.4,
+                color: foreground.withValues(alpha: 0.8),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -344,7 +366,7 @@ class _FilterChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 40,
+      height: 48,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: InventoryFilter.values.length,
@@ -359,10 +381,9 @@ class _FilterChips extends StatelessWidget {
             selected: isSelected,
             onSelected: (_) => onSelected(filter),
             showCheckmark: false,
-            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            selectedColor: Ft.green,
+            selectedColor: Ft.greenDark,
             backgroundColor: Colors.white,
-            side: BorderSide(color: isSelected ? Ft.green : Ft.border),
+            side: BorderSide(color: isSelected ? Ft.greenDark : Ft.border),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(999),
             ),
@@ -453,6 +474,7 @@ class _ItemCard extends StatelessWidget {
     required this.item,
     required this.onEaten,
     required this.onEdit,
+    required this.onAddDate,
     required this.onDelete,
     this.now,
   });
@@ -461,6 +483,7 @@ class _ItemCard extends StatelessWidget {
   final DateTime? now;
   final VoidCallback onEaten;
   final VoidCallback onEdit;
+  final VoidCallback onAddDate;
   final VoidCallback onDelete;
 
   @override
@@ -498,26 +521,31 @@ class _ItemCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          Flexible(
-                            child: Text(
-                              item.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                                color: Ft.ink,
-                              ),
+                          Text(
+                            item.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: Ft.ink,
                             ),
                           ),
-                          const SizedBox(width: 8),
-                          FtPill(
-                            text: expiryPillText(days),
-                            background: colors.bg,
-                            foreground: colors.fg,
-                          ),
+                          if (days == null)
+                            _NeedsDateBadge(
+                              key: Key('needs_date_${item.key}'),
+                              onTap: onAddDate,
+                            )
+                          else
+                            FtPill(
+                              text: expiryPillText(days),
+                              background: colors.bg,
+                              foreground: colors.fg,
+                            ),
                         ],
                       ),
                       const SizedBox(height: 3),
@@ -538,6 +566,7 @@ class _ItemCard extends StatelessWidget {
                         child: LinearProgressIndicator(
                           value: item.fullnessLevel,
                           minHeight: 4,
+                          semanticsLabel: 'Fullness: ${item.fullnessText}',
                           backgroundColor: Ft.borderSoft,
                           color: colors.fg,
                         ),
@@ -550,7 +579,7 @@ class _ItemCard extends StatelessWidget {
                   key: Key('eaten_${item.key}'),
                   onPressed: onEaten,
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 34),
+                    minimumSize: const Size(48, 48),
                     padding: const EdgeInsets.symmetric(horizontal: 10),
                     side: const BorderSide(color: Ft.border),
                     foregroundColor: Ft.greenDark,
@@ -558,13 +587,18 @@ class _ItemCard extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10),
                     ),
                   ),
-                  child: const Text(
-                    'Eaten',
-                    style: TextStyle(fontWeight: FontWeight.w700),
+                  child: Semantics(
+                    label: 'Mark ${item.name} as eaten',
+                    excludeSemantics: true,
+                    child: const Text(
+                      'Eaten',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ),
                 PopupMenuButton<String>(
                   key: Key('menu_${item.key}'),
+                  tooltip: 'More options for ${item.name}',
                   icon: const Icon(Icons.more_vert, color: Ft.muted),
                   onSelected: (value) {
                     if (value == 'edit') onEdit();
@@ -576,6 +610,39 @@ class _ItemCard extends StatelessWidget {
                   ],
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Tappable badge on an item with no date. Opens the date picker.
+class _NeedsDateBadge extends StatelessWidget {
+  const _NeedsDateBadge({super.key, required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      button: true,
+      onTap: onTap,
+      label: 'Needs date. Tap to add an expiration date.',
+      excludeSemantics: true,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(999),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: const Center(
+            child: FtPill(
+              text: 'Add date',
+              background: Ft.warnSoft,
+              foreground: Ft.warn,
+              icon: Icons.edit_calendar_outlined,
             ),
           ),
         ),

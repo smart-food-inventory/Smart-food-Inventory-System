@@ -15,16 +15,16 @@ class Ft {
   static const greenSoft = Color(0xFFE3F1EA);
   static const ink = Color(0xFF0F172A);
   static const inkSoft = Color(0xFF475467);
-  static const muted = Color(0xFF7B8598);
+  static const muted = Color(0xFF5F6B7E);
   static const mutedLight = Color(0xFFAAB2C2);
   static const border = Color(0xFFE3E8F2);
   static const borderSoft = Color(0xFFEDF0F7);
   static const field = Color(0xFFF1F4FA);
   static const blueSoft = Color(0xFFE7EDFA);
 
-  static const warn = Color(0xFFB4541A);
+  static const warn = Color(0xFF974512);
   static const warnSoft = Color(0xFFFCEAD8);
-  static const danger = Color(0xFFD92D20);
+  static const danger = Color(0xFFB42318);
   static const dangerSoft = Color(0xFFFDE7E5);
   static const amber = Color(0xFFF59E0B);
 
@@ -71,7 +71,7 @@ class Ft {
 
     return InputDecoration(
       hintText: hint,
-      hintStyle: const TextStyle(color: mutedLight, fontSize: 14),
+      hintStyle: const TextStyle(color: muted, fontSize: 14),
       prefixIcon: icon == null ? null : Icon(icon, size: 20, color: muted),
       suffixIcon: suffix,
       filled: true,
