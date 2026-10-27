@@ -19,15 +19,63 @@ const kOcrToken = String.fromEnvironment('OCR_TOKEN');
 Map<String, String> _tokenHeader() =>
     kOcrToken.isEmpty ? const {} : {'X-OCR-Token': kOcrToken};
 
+/// Shown when the label only has a manufacture date (#17).
+const kManufactureOnlyMessage =
+    'Only a manufacture date was found. Please enter the expiration date.';
+
 /// Result of asking the backend to read the date printed on a label.
 class LabelReadResult {
-  const LabelReadResult({this.date, this.message});
+  const LabelReadResult({
+    this.date,
+    this.message,
+    this.manufactureOnly = false,
+  });
 
   /// The expiration date, when one was found.
   final DateTime? date;
 
   /// What to tell the user when no date was found.
   final String? message;
+
+  /// True when the label only showed a manufacture date, so the user has to
+  /// type in the expiration date themselves.
+  final bool manufactureOnly;
+}
+
+const _notResponding = LabelReadResult(
+  message: 'The label reader is not responding. Enter the date instead.',
+);
+
+/// Turns the backend's JSON answer into a [LabelReadResult]. Returns null
+/// when the body is not a JSON object, which means the server is not running.
+/// [useServerMessage] keeps the server's own wording for a missing date.
+LabelReadResult? _parseReadResult(
+  String body, {
+  required bool useServerMessage,
+}) {
+  Object? data;
+  try {
+    data = jsonDecode(body);
+  } catch (_) {
+    return null;
+  }
+  if (data is! Map) return null;
+  if (data['success'] == true) {
+    final date = DateTime.tryParse((data['date'] ?? '').toString());
+    if (date != null) return LabelReadResult(date: date);
+  }
+  if (data['mfg_only'] == true) {
+    return const LabelReadResult(
+      message: kManufactureOnlyMessage,
+      manufactureOnly: true,
+    );
+  }
+  final message = useServerMessage ? data['message']?.toString() : null;
+  return LabelReadResult(
+    message: (message == null || message.isEmpty)
+        ? 'Expiration date not found. Please enter the date.'
+        : message,
+  );
 }
 
 /// Asks the OCR backend to photograph the label and read its expiration
@@ -46,22 +94,12 @@ Future<LabelReadResult> readExpirationFromLabel({
           headers: {'Content-Type': 'application/json', ..._tokenHeader()},
         )
         .timeout(timeout);
-    if (response.statusCode != 200) {
-      return const LabelReadResult(
-        message: 'The label reader is not responding. Enter the date instead.',
-      );
+    // The server answers 400 with JSON when it found no date.
+    if (response.statusCode != 200 && response.statusCode != 400) {
+      return _notResponding;
     }
-    final data = jsonDecode(response.body);
-    if (data is Map && data['success'] == true) {
-      final date = DateTime.tryParse((data['date'] ?? '').toString());
-      if (date != null) return LabelReadResult(date: date);
-    }
-    final message = data is Map ? data['message']?.toString() : null;
-    return LabelReadResult(
-      message: (message == null || message.isEmpty)
-          ? 'Expiration date not found. Please enter the date.'
-          : message,
-    );
+    return _parseReadResult(response.body, useServerMessage: true) ??
+        _notResponding;
   } catch (_) {
     return const LabelReadResult(
       message: 'Could not reach the label reader. Enter the date instead.',
@@ -92,24 +130,8 @@ Future<LabelReadResult> readExpirationFromPhoto(
     );
     // The server answers 400 with JSON when it found no date; only a
     // non-JSON answer means it is not running.
-    Object? data;
-    try {
-      data = jsonDecode(response.body);
-    } catch (_) {
-      data = null;
-    }
-    if (data == null) {
-      return const LabelReadResult(
-        message: 'The label reader is not responding. Enter the date instead.',
-      );
-    }
-    if (data is Map && data['success'] == true) {
-      final date = DateTime.tryParse((data['date'] ?? '').toString());
-      if (date != null) return LabelReadResult(date: date);
-    }
-    return const LabelReadResult(
-      message: 'Expiration date not found. Please enter the date.',
-    );
+    return _parseReadResult(response.body, useServerMessage: false) ??
+        _notResponding;
   } catch (_) {
     return const LabelReadResult(
       message: 'Could not reach the label reader. Enter the date instead.',
