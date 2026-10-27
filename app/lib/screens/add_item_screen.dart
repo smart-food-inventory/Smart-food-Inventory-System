@@ -105,7 +105,13 @@ class _AddItemScreenState extends State<AddItemScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.listenForDeviceScans) _listenForDeviceScans();
+    if (widget.listenForDeviceScans) {
+      _listenForDeviceScans();
+      // The hosted label reader sleeps when idle; wake it while the user
+      // fills in the form so the date read is quick.
+      unawaited(warmUpLabelReader());
+      warmUpDateCamera();
+    }
   }
 
   @override

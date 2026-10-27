@@ -1,11 +1,34 @@
 import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 
 /// What [DateCameraScreen] pops with when the user would rather use the
 /// fridge camera than the phone.
 final Uint8List kUseFridgeCamera = Uint8List(0);
+
+Future<List<CameraDescription>>? _cameraList;
+
+/// Looks up the device's cameras once and reuses the answer, so the date
+/// camera does not have to wait for it when it opens.
+Future<List<CameraDescription>> _loadCameras() {
+  final pending = _cameraList ??= availableCameras();
+  pending.catchError((Object _) {
+    _cameraList = null;
+    return <CameraDescription>[];
+  });
+  return pending;
+}
+
+/// Starts the camera lookup early (for example when the add-item screen
+/// opens). Failures are ignored; the camera screen reports them itself.
+void warmUpDateCamera() {
+  // On the web this would ask for the camera before the barcode scanner has
+  // had its turn, so only phones get the head start.
+  if (kIsWeb) return;
+  _loadCameras().then((_) {}, onError: (Object _) {});
+}
 
 /// Opens the phone camera so the printed expiration date can be photographed.
 ///
@@ -38,7 +61,7 @@ class _DateCameraScreenState extends State<DateCameraScreen> {
 
   Future<void> _start() async {
     try {
-      final cameras = await availableCameras();
+      final cameras = await _loadCameras();
       if (cameras.isEmpty) {
         _fail('This device does not have a camera we can use.');
         return;
@@ -49,7 +72,7 @@ class _DateCameraScreenState extends State<DateCameraScreen> {
       );
       final controller = CameraController(
         camera,
-        ResolutionPreset.high,
+        kIsWeb ? ResolutionPreset.medium : ResolutionPreset.high,
         enableAudio: false,
       );
       await controller.initialize();

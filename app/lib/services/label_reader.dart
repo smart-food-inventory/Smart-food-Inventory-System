@@ -2,14 +2,14 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-/// Address of the laptop OCR backend (backend/app.py). Same value the old
-/// Add Item screen used; it moves to config once the ESP32 has a fixed
-/// address (see the EE meeting questions).
-/// Override when running elsewhere, e.g. in a Codespace:
-///   flutter build web --dart-define=OCR_URL=/ocr
+/// Address of the OCR backend (backend/app.py). By default this is the hosted
+/// server on Render, the same one the fridge's main terminal sends its
+/// photos to, so the phone and the fridge read dates the same way.
+/// Override to use a laptop on your own network, or a Codespace:
+///   flutter run --dart-define=OCR_URL=http://172.20.10.2:5000/ocr
 const kOcrEndpoint = String.fromEnvironment(
   'OCR_URL',
-  defaultValue: 'http://172.20.10.2:5000/ocr',
+  defaultValue: 'https://fridge-ocr.onrender.com/ocr',
 );
 
 /// Optional shared token for a hosted OCR server (backend OCR_TOKEN):
@@ -76,6 +76,22 @@ LabelReadResult? _parseReadResult(
         ? 'Expiration date not found. Please enter the date.'
         : message,
   );
+}
+
+/// Wakes the hosted OCR server. Render's free plan puts it to sleep after a
+/// while, and the first request after that can take up to a minute, so the
+/// Add Item screen calls this as soon as it opens. Never throws.
+Future<void> warmUpLabelReader({http.Client? client}) async {
+  final owned = client == null;
+  final c = client ?? http.Client();
+  try {
+    final health = Uri.parse(kOcrEndpoint).resolve('/health');
+    await c.get(health).timeout(const Duration(seconds: 75));
+  } catch (_) {
+    // Nothing to do: the real request will report any problem.
+  } finally {
+    if (owned) c.close();
+  }
 }
 
 /// Asks the OCR backend to photograph the label and read its expiration
