@@ -68,4 +68,19 @@ void main() {
     expect(result.date, isNull);
     expect(result.message, contains('not responding'));
   });
+
+  test('warm-up pings the server health page', () async {
+    Uri? asked;
+    final client = MockClient((request) async {
+      asked = request.url;
+      return http.Response('ok', 200);
+    });
+    await warmUpLabelReader(client: client);
+    expect(asked?.path, '/health');
+  });
+
+  test('warm-up never throws when the server is down', () async {
+    final client = MockClient((request) async => throw Exception('offline'));
+    await warmUpLabelReader(client: client);
+  });
 }
