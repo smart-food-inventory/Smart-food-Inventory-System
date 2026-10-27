@@ -6,6 +6,7 @@ import '../utils/auth_validation.dart';
 
 const _green = Color(0xFF12A45C);
 const _greenDark = Color(0xFF0E7A45);
+const _danger = Color(0xFFB42318);
 const _ink = Color(0xFF0F172A);
 const _inkSoft = Color(0xFF475467);
 const _scaffold = Color(0xFFF3F5FB);
@@ -204,33 +205,39 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                   if (_info != null) ...[
                     const SizedBox(height: 8),
-                    Text(
-                      _info!,
-                      key: const Key('login_info_text'),
-                      style: const TextStyle(color: _greenDark, fontSize: 13),
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        _info!,
+                        key: const Key('login_info_text'),
+                        style: const TextStyle(color: _greenDark, fontSize: 13),
+                      ),
                     ),
                   ],
                   if (_error != null) ...[
                     const SizedBox(height: 12),
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.error_outline,
-                          size: 16,
-                          color: Colors.red,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            _error!,
-                            key: const Key('login_error_text'),
-                            style: const TextStyle(
-                              color: Colors.red,
-                              fontSize: 13,
+                    Semantics(
+                      liveRegion: true,
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.error_outline,
+                            size: 16,
+                            color: _danger,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              _error!,
+                              key: const Key('login_error_text'),
+                              style: const TextStyle(
+                                color: _danger,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                   const SizedBox(height: 18),
