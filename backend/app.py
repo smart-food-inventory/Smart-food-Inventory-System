@@ -564,23 +564,28 @@ PHOTO_OCR_TIMEOUT = 25   # seconds per Tesseract run on a phone photo
 def ocr_photo(img):
     """Read the expiration date from a phone photo.
 
-    1. Google Cloud Vision (cloud_ocr.py) when GOOGLE_VISION_API_KEY is set:
-       handles colored/shiny packaging, dot-matrix print and sideways text.
-    2. Tesseract on cropped text patches (photo_ocr.py) if Vision is not set
-       up, fails, or finds no date.
+    1. The cloud reader (cloud_ocr.py: Azure OpenAI, OpenAI or Google Vision)
+       when a key is set: handles colored/shiny packaging, dot-matrix print
+       and sideways text.
+    2. Tesseract on cropped text patches (photo_ocr.py) if no cloud reader is
+       set up or the cloud call fails.
     The photo is only held in memory; nothing is written to disk.
     """
     found, texts, source = None, [], None
+    cloud_answered = False
     if cloud_ocr.is_configured():
         try:
             text = cloud_ocr.read_text(img)
+            cloud_answered = True
             texts.append(text.replace('\n', ' / '))
             found = date_parser.find_expiration(text)
             source = 'google_vision'
             print(f"  [PHOTO] Vision: {text.replace(chr(10), ' / ')[:120]!r} -> {found}")
         except RuntimeError as e:
             print(f"  [PHOTO] Vision failed, using Tesseract: {e}")
-    if found is None:
+    # Tesseract is slow on a hosted server, so it only runs when the cloud
+    # reader could not answer at all. A cloud answer of "no date" is trusted.
+    if found is None and not cloud_answered:
         tess_found, tess_texts = photo_ocr.read_photo(img)
         texts += tess_texts
         if tess_found is not None:
@@ -624,7 +629,9 @@ def ocr_scan():
         print("="*62 + "\n")
 
         t_start = time.time()
-        time.sleep(CAPTURE_DELAY)
+        uploaded = _uploaded_image()   # None -> use the ESP32 camera
+        if uploaded is None:
+            time.sleep(CAPTURE_DELAY)   # a photo from the app needs no settle time
 
         burst_norm_dates = []
         burst_raw_dates  = {}
@@ -632,11 +639,11 @@ def ocr_scan():
         all_clean_texts  = []
         attempts         = 0
 
-        uploaded = _uploaded_image()   # None -> use the ESP32 camera
         # A hosted server has no ESP32 on its network to pull from (ESP32_URL=none).
         if uploaded is None and not ESP32_URL.startswith("http"):
             return jsonify({"success": False,
-                            "message": "Send a photo of the label as the 'image' field."}), 400
+                            "message": "This server cannot reach the fridge camera. "
+                                       "Take a photo with the phone instead."}), 400
 
         # One photo from the app needs one pass; the ESP32 gets a burst.
 
@@ -653,7 +660,9 @@ def ocr_scan():
 
             print(f"  ✅ Image: {img.shape}")
 
-            processed = process_image(img, use_roi=uploaded is None)
+            # Only the ESP32 frames go through the Tesseract pre-processing;
+            # a phone photo is read by the cloud model as it is.
+            processed = True if uploaded is not None else process_image(img)
             if processed is None:
                 print(f"  ❌ Processing failed\n")
                 continue
