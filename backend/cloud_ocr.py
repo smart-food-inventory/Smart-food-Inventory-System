@@ -54,6 +54,7 @@ OPENAI_PROMPT = (
     'This is a photo of a food package. Find the EXPIRATION date printed on it '
     '(EXP, BEST BY, BEST IF USED BY, USE BY, SELL BY, BB, ENJOY BY, CADUCIDAD...). '
     'Ignore manufacture/packed/lot dates and codes. '
+    'Read every digit one at a time and copy them exactly as printed; the year is easy to misread. '
     'Answer with exactly one line: EXP YYYY-MM-DD . '
     'If only month and year are printed, use the last day of that month. '
     'If the only date printed is a manufacture or packed date, answer exactly: MFG YYYY-MM-DD . '
