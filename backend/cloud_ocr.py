@@ -54,7 +54,6 @@ OPENAI_PROMPT = (
     'This is a photo of a food package. Find the EXPIRATION date printed on it '
     '(EXP, BEST BY, BEST IF USED BY, USE BY, SELL BY, BB, ENJOY BY, CADUCIDAD...). '
     'Ignore manufacture/packed/lot dates and codes. '
-    'Read every digit one at a time and copy them exactly as printed; the year is easy to misread. '
     'Answer with exactly one line: EXP YYYY-MM-DD . '
     'If only month and year are printed, use the last day of that month. '
     'If the only date printed is a manufacture or packed date, answer exactly: MFG YYYY-MM-DD . '
@@ -153,6 +152,7 @@ def read_text_openai(img, urlopen=urllib.request.urlopen) -> str:
         raise RuntimeError(f'OpenAI unreachable: {e}') from None
     try:
         answer = (data['choices'][0]['message']['content'] or '').strip()
+        answer = answer.strip('`').strip()   # some models wrap the answer in a code block
         print(f"  [PHOTO] model used: {data.get('model')}, tokens: {(data.get('usage') or {}).get('total_tokens')}")
     except (KeyError, IndexError, TypeError):
         raise RuntimeError(f'OpenAI: unexpected reply {str(data)[:200]}') from None
