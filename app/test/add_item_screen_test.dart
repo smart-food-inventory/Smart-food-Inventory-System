@@ -200,6 +200,20 @@ void main() {
     );
   });
 
+  testWidgets('Manufacture-only label opens the picker', (tester) async {
+    await open(
+      tester,
+      label: const LabelReadResult(
+        message: kManufactureOnlyMessage,
+        manufactureOnly: true,
+      ),
+    );
+    await tester.tap(find.byKey(const Key('add_item_read_label')));
+    await tester.pumpAndSettle();
+    expect(find.text(kManufactureOnlyMessage), findsOneWidget);
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+  });
+
   testWidgets('Save & Add Another keeps the screen open and lists the item', (
     tester,
   ) async {
