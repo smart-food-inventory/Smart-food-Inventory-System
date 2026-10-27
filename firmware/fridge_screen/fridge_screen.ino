@@ -309,6 +309,7 @@ void handleUART()
         } else if (uartMessage == "DATE_BUSY") {
           lastHeartbeatReceived = millis();
           dateBusySeen = true;
+          dateAskedAt = millis();   // still working on it
         } else if (uartMessage.startsWith("DATE:")) {
           int sep = uartMessage.indexOf(':', 5);
           if (sep > 0) {
@@ -317,6 +318,25 @@ void handleUART()
             pendingDate.trim();
           }
           lastHeartbeatReceived = millis();
+        } else if (uartMessage.startsWith("MAINIP:")) {
+          lastHeartbeatReceived = millis();
+          setMainIp(uartMessage.substring(7));
+        } else if (uartMessage == "WIFI?") {
+          // The main terminal has no Wi-Fi: hand it the network this screen is on.
+          lastHeartbeatReceived = millis();
+          if (WiFi.status() == WL_CONNECTED) {
+            auto hex = [](const String &v) {
+              static const char *d = "0123456789abcdef";
+              String o;
+              for (unsigned i = 0; i < v.length(); i++) {
+                uint8_t b = (uint8_t)v[i];
+                o += d[b >> 4];
+                o += d[b & 15];
+              }
+              return o;
+            };
+            MainESP32Serial.println("WIFI:" + hex(WiFi.SSID()) + ":" + hex(WiFi.psk()));
+          }
         } else if (uartMessage.startsWith("SCAN:")) {
           String code = uartMessage.substring(5);
           code.trim();
@@ -370,6 +390,8 @@ String netMessage = "";
 std::vector<Item> sharedItems;         // guarded by dataMutex
 String lookupCode = "";                // barcode of the last product lookup (guarded)
 String lookupName = "";                // "" = not found
+uint8_t *lookupImg = nullptr;          // product photo (JPEG, PSRAM), handed to the UI
+size_t   lookupImgLen = 0;
 bool   lookupDone = false;
 String addError = "";                  // last "could not save" message (guarded)
 
@@ -768,37 +790,110 @@ int fetchItems()
   return 200;
 }
 
-// Open Food Facts, same source as the app (app/lib/services/product_lookup.dart).
-void lookupProduct(const String &code)
+// Open Food Facts, same source and fields as the app (app/lib/services/product_lookup.dart).
+// Downloads a small JPEG into PSRAM. Returns nullptr on failure.
+uint8_t *downloadImage(const String &url, size_t &len)
 {
-  String name = "";
+  len = 0;
+  if (!url.startsWith("http")) return nullptr;
   WiFiClientSecure c;
   c.setInsecure();
   HTTPClient h;
-  String url = "https://world.openfoodfacts.org/api/v2/product/" + code + "?fields=product_name,brands";
-  if (h.begin(c, url)) {
-    h.setTimeout(8000);
-    h.setUserAgent("FreshTrack-FridgeScreen/1.0 (senior design project)");
-    int code2 = h.GET();
-    if (code2 == 200) {
-      JsonDocument d;
-      if (!deserializeJson(d, h.getStream())) {
-        if ((int)(d["status"] | 0) == 1) {
-          name = (const char *)(d["product"]["product_name"] | "");
-          name.trim();
-          if (!name.length()) { name = (const char *)(d["product"]["brands"] | ""); name.trim(); }
-        }
-      }
+  if (!h.begin(c, url)) return nullptr;
+  h.setTimeout(8000);
+  h.useHTTP10(true);
+  h.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  h.setUserAgent("FreshTrack-FridgeScreen/1.0 (senior design project)");
+  int code = h.GET();
+  if (code != 200) { Serial.printf("[IMG] %s -> %d\n", url.c_str(), code); h.end(); return nullptr; }
+  const size_t MAX_IMG = 120000;
+  int size = h.getSize();
+  size_t cap = (size > 0 && size <= (int)MAX_IMG) ? (size_t)size : MAX_IMG;
+  uint8_t *buf = (uint8_t *)ps_malloc(cap);
+  if (!buf) { h.end(); return nullptr; }
+  WiFiClient *st = h.getStreamPtr();
+  uint32_t deadline = millis() + 10000;
+  while (len < cap && (int32_t)(deadline - millis()) > 0 && (h.connected() || st->available())) {
+    int n = st->available();
+    if (n > 0) {
+      len += st->readBytes(buf + len, std::min((size_t)n, cap - len));
+    } else {
+      delay(5);
     }
-    Serial.printf("[OFF] %s -> %d '%s'\n", code.c_str(), code2, name.c_str());
-    h.end();
+    if (size > 0 && len >= (size_t)size) break;
   }
+  h.end();
+  if (len < 100 || buf[0] != 0xFF || buf[1] != 0xD8) {   // not a JPEG
+    Serial.printf("[IMG] bad image (%u bytes)\n", (unsigned)len);
+    free(buf);
+    len = 0;
+    return nullptr;
+  }
+  Serial.printf("[IMG] %u bytes\n", (unsigned)len);
+  return buf;
+}
+
+void lookupProduct(const String &code)
+{
+  String name = "", imageUrl = "";
+  String url = "https://world.openfoodfacts.org/api/v2/product/" + code +
+               ".json?fields=product_name_en,product_name,brands,image_front_small_url,image_front_url";
+  for (int attempt = 0; attempt < 2 && !name.length(); attempt++) {
+    WiFiClientSecure c;
+    c.setInsecure();
+    HTTPClient h;
+    if (!h.begin(c, url)) continue;
+    h.setTimeout(10000);
+    h.useHTTP10(true);   // no chunked replies, so the JSON parses cleanly
+    h.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    h.setUserAgent("FreshTrack-FridgeScreen/1.0 (senior design project)");
+    int status = h.GET();
+    String body = status == 200 ? h.getString() : String("");
+    h.end();
+    Serial.printf("[OFF] %s try %d -> HTTP %d, %u bytes\n", code.c_str(), attempt + 1, status, (unsigned)body.length());
+    if (status != 200) { delay(500); continue; }
+    JsonDocument d;
+    DeserializationError e = deserializeJson(d, body);
+    if (e) { Serial.printf("[OFF] JSON error: %s\n", e.c_str()); continue; }
+    if ((int)(d["status"] | 0) != 1) break;   // product not in the database
+    JsonVariant p = d["product"];
+    for (const char *f : {"product_name_en", "product_name", "brands"}) {
+      name = (const char *)(p[f] | "");
+      name.trim();
+      if (name.length()) break;
+    }
+    if (name.indexOf(',') > 0 && !String((const char *)(p["product_name_en"] | "")).length() &&
+        !String((const char *)(p["product_name"] | "")).length()) {
+      name = name.substring(0, name.indexOf(','));   // "brands" can be a list
+    }
+    for (const char *f : {"image_front_small_url", "image_front_url"}) {
+      imageUrl = (const char *)(p[f] | "");
+      if (imageUrl.length()) break;
+    }
+  }
+  Serial.printf("[OFF] %s -> '%s'\n", code.c_str(), name.c_str());
+
+  // Tell the UI the name first, then fetch the photo.
   xSemaphoreTake(dataMutex, portMAX_DELAY);
   lookupCode = code;
   lookupName = name;
   lookupDone = true;
   xSemaphoreGive(dataMutex);
   bumpVersion();
+
+  if (imageUrl.length()) {
+    size_t len = 0;
+    uint8_t *img = downloadImage(imageUrl, len);
+    if (img) {
+      xSemaphoreTake(dataMutex, portMAX_DELAY);
+      if (lookupImg) free(lookupImg);
+      lookupImg = img;
+      lookupImgLen = len;
+      lookupCode = code;
+      xSemaphoreGive(dataMutex);
+      bumpVersion();
+    }
+  }
 }
 
 void doAction(const Act &a)
@@ -1388,6 +1483,9 @@ int connectSaved()
 #define HIT_A_CANCEL 20
 #define HIT_SWALLOW  21
 #define HIT_A_READ 22
+#define HIT_C_CAPTURE 23
+#define HIT_C_BACK    24
+#define HIT_C_FOCUS   25
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -1447,6 +1545,82 @@ String addName = "";
 String addBarcode = "";
 bool   addLookingUp = false;
 bool   addNotFound = false;
+uint8_t *addImg = nullptr;     // product photo shown on the sheet (JPEG in PSRAM)
+size_t   addImgLen = 0;
+void clearAddImg() { if (addImg) free(addImg); addImg = nullptr; addImgLen = 0; }
+
+// ---- live camera view (for reading the date) ----
+// The main terminal tells us its IP (MAINIP:x.x.x.x); previewTask fetches
+// http://<ip>/preview (320x240 JPEG) over Wi-Fi while the camera view is open.
+bool     camOpen = false;
+volatile bool previewWanted = false;
+char     mainIpBuf[20] = "";             // guarded by dataMutex
+uint8_t *previewNew = nullptr;           // newest frame from previewTask (guarded)
+size_t   previewNewLen = 0;
+uint8_t *previewImg = nullptr;           // frame being shown (UI only)
+size_t   previewLen = 0;
+uint32_t previewShownAt = 0;
+
+// The main terminal's IP, sent as MAINIP:<ip> (used for the camera view).
+void setMainIp(String ip)
+{
+  ip.trim();
+  if (!ip.length() || ip.length() >= sizeof(mainIpBuf)) return;
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  strncpy(mainIpBuf, ip.c_str(), sizeof(mainIpBuf) - 1);
+  xSemaphoreGive(dataMutex);
+}
+
+void closeCamView()
+{
+  camOpen = false;
+  previewWanted = false;
+}
+
+void previewTask(void *)
+{
+  for (;;) {
+    char ip[20];
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    memcpy(ip, mainIpBuf, sizeof(ip));
+    xSemaphoreGive(dataMutex);
+    if (!previewWanted || !ip[0] || WiFi.status() != WL_CONNECTED) {
+      vTaskDelay(pdMS_TO_TICKS(150));
+      continue;
+    }
+    WiFiClient c;
+    HTTPClient h;
+    if (h.begin(c, String("http://") + ip + "/preview")) {
+      h.setTimeout(4000);
+      int code = h.GET();
+      int size = h.getSize();
+      if (code == 200 && size > 100 && size < 80000) {
+        uint8_t *buf = (uint8_t *)ps_malloc(size);
+        if (buf) {
+          WiFiClient *st = h.getStreamPtr();
+          size_t got = 0;
+          uint32_t until = millis() + 4000;
+          while (got < (size_t)size && (int32_t)(until - millis()) > 0) {
+            int n = st->available();
+            if (n > 0) got += st->readBytes(buf + got, std::min((size_t)n, (size_t)size - got));
+            else delay(2);
+          }
+          if (got == (size_t)size && buf[0] == 0xFF && buf[1] == 0xD8) {
+            xSemaphoreTake(dataMutex, portMAX_DELAY);
+            if (previewNew) free(previewNew);
+            previewNew = buf;
+            previewNewLen = got;
+            xSemaphoreGive(dataMutex);
+          } else {
+            free(buf);
+          }
+        }
+      }
+      h.end();
+    }
+    vTaskDelay(pdMS_TO_TICKS(60));
+  }
+}
 int    addFull = 0;              // index into FULLNESS_VALUES
 int    addDays = -2;             // -2 = not chosen yet, -1 = no date, >=0 days from today
 String addMsg = "";              // validation message
@@ -1461,6 +1635,8 @@ void openAdd(int type)
   addBarcode = "";
   addLookingUp = false;
   addNotFound = false;
+  clearAddImg();
+  closeCamView();
   addFull = 0;
   addDays = -2;
   addReadingDate = false;
@@ -1476,6 +1652,8 @@ void startScan(const String &code)
   addName = "";
   addNotFound = false;
   addLookingUp = true;
+  clearAddImg();
+  closeCamView();
   addMsg = "";
   xSemaphoreTake(dataMutex, portMAX_DELAY);
   lookupDone = false;
@@ -1720,166 +1898,256 @@ void chip(LovyanGFX &g, int x, int y, int w, int h, const char *label, bool sel,
   g.setTextDatum(textdatum_t::top_left);
 }
 
+// Full-screen camera view: live picture on the left, big buttons on the right.
+void drawCamView(LovyanGFX &g)
+{
+  g.fillScreen(C_INK);
+  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);
+
+  // live picture: 320x240 shown at 1.6x = 512x384
+  const int px = 16, py = 48, pw = 512, ph = 384;
+  g.fillRect(px, py, pw, ph, (uint32_t)0x000000);
+  char ip[20];
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  memcpy(ip, mainIpBuf, sizeof(ip));
+  xSemaphoreGive(dataMutex);
+  if (previewImg && previewLen) {
+    g.setClipRect(px, py, pw, ph);
+    g.drawJpg(previewImg, previewLen, px, py, pw, ph, 0, 0, 1.6f, 1.6f);
+    g.clearClipRect();
+  } else {
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(C_MUTED_LT);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(ip[0] ? "Starting the camera..." : "Waiting for the camera board's Wi-Fi...",
+                 px + pw / 2, py + ph / 2);
+    g.setTextDatum(textdatum_t::top_left);
+  }
+  // aiming box in the middle
+  g.drawRoundRect(px + 96, py + 112, pw - 192, ph - 224, 10, C_GREEN);
+  g.drawRoundRect(px + 97, py + 113, pw - 194, ph - 226, 9, C_GREEN);
+  addHit(px, py, pw, ph, HIT_C_FOCUS, 0);
+
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor((uint32_t)0xFFFFFF);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Camera", px, 24);
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED_LT);
+  g.drawString("Tap the picture to refocus", px + 110, 25);
+
+  // right panel
+  const int rx = 544, rw = 240;
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor((uint32_t)0xFFFFFF);
+  g.drawString("Read the date", rx, 64);
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED_LT);
+  g.drawString("Put the printed date", rx, 100);
+  g.drawString("inside the green box,", rx, 122);
+  g.drawString("about 10-15 cm away.", rx, 144);
+
+  String status = addReadingDate ? String("Reading the date...") : addMsg;
+  if (status.length()) {
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(addReadingDate ? C_GREEN_SOFT : C_WARN_SOFT);
+    // wrap into up to 4 lines of ~26 characters
+    int y = 186;
+    String rest = status;
+    for (int line = 0; line < 4 && rest.length(); line++) {
+      int cut = rest.length() <= 26 ? rest.length() : rest.lastIndexOf(' ', 26);
+      if (cut <= 0) cut = std::min((int)rest.length(), 26);
+      g.drawString(rest.substring(0, cut).c_str(), rx, y);
+      rest = rest.substring(cut);
+      rest.trim();
+      y += 24;
+    }
+  }
+
+  g.fillSmoothRoundRect(rx, 300, rw, 84, 18, addReadingDate ? C_INK_SOFT : C_GREEN);
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor((uint32_t)0xFFFFFF);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString(addReadingDate ? "Reading..." : "Capture", rx + rw / 2, 342);
+  if (!addReadingDate) addHit(rx - 8, 292, rw + 16, 100, HIT_C_CAPTURE, 0);
+
+  g.fillSmoothRoundRect(rx, 400, rw, 64, 16, C_INK_SOFT);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.drawString("Back", rx + rw / 2, 432);
+  addHit(rx - 8, 392, rw + 16, 80, HIT_C_BACK, 0);
+  g.setTextDatum(textdatum_t::top_left);
+}
+
+// Add-to-fridge page: uses the whole screen so every button is big enough.
 void drawAddSheet(LovyanGFX &g)
 {
-  g.fillRectAlpha(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 110, C_INK);
+  if (camOpen) { drawCamView(g); return; }
+
+  g.fillScreen(C_CARD);
   addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);     // nothing behind is tappable
 
-  const int sx = 24, sy = 14, sw = 752;
-  g.fillSmoothRoundRect(sx, sy, sw, 452, 24, C_CARD);
-
-  // title + type tabs
-  g.setFont(&fonts::FreeSans9pt7b);
-  g.setTextColor(C_GREEN_DARK);
-  g.setTextDatum(textdatum_t::top_left);
-  g.drawString("QUICK ADD", 48, 24);
+  // ---- header: y 0..60 ----
   g.setFont(&fonts::FreeSansBold18pt7b);
   g.setTextColor(C_INK);
-  g.drawString("Add to fridge", 48, 46);
-
-  g.fillSmoothRoundRect(420, 32, 332, 48, 14, C_FIELD);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Add to fridge", 24, 31);
+  g.fillSmoothRoundRect(432, 8, 344, 48, 14, C_FIELD);
   for (int t = 0; t < 3; t++) {
-    int tx = 424 + t * 108;
+    int tx = 436 + t * 113;
     bool sel = (t == addType);
-    if (sel) g.fillSmoothRoundRect(tx, 36, 104, 40, 11, C_CARD);
+    if (sel) g.fillSmoothRoundRect(tx, 12, 110, 40, 11, C_CARD);
     g.setFont(&fonts::FreeSansBold9pt7b);
     g.setTextColor(sel ? C_GREEN_DARK : C_MUTED);
     g.setTextDatum(textdatum_t::middle_center);
-    g.drawString(ADD_TABS[t], tx + 52, 57);
-    addHit(tx, 28, 104, 56, HIT_A_TYPE, t);
+    g.drawString(ADD_TABS[t], tx + 55, 33);
+    addHit(tx, 2, 110, 60, HIT_A_TYPE, t);
   }
   g.setTextDatum(textdatum_t::top_left);
 
-  // ---- name area: y 96..206 ----
-  const int ny = 96;
+  // ---- name: y 68..168 ----
+  const int ny = 68;
   if (addType == 0) {                                          // Packaged
-    g.fillSmoothRoundRect(48, ny, 704, 104, 16, C_FIELD);
+    g.fillSmoothRoundRect(24, ny, 752, 100, 16, C_FIELD);
     g.setTextDatum(textdatum_t::middle_left);
     if (addLookingUp) {
       g.setFont(&fonts::FreeSansBold12pt7b);
       g.setTextColor(C_INK_SOFT);
-      g.drawString(("Looking up " + addBarcode + " ...").c_str(), 72, ny + 52);
+      g.drawString(("Looking up " + addBarcode + " ...").c_str(), 48, ny + 50);
     } else if (!addBarcode.length() && !addName.length()) {
-      // dashed-corner "scanner" hint like the app's camera card
       g.setFont(&fonts::FreeSansBold12pt7b);
       g.setTextColor(C_INK);
-      g.drawString("Scan a barcode with the scanner", 72, ny + 38);
+      g.drawString("Scan a barcode with the scanner", 48, ny + 36);
       g.setFont(&fonts::FreeSans12pt7b);
       g.setTextColor(C_MUTED);
-      g.drawString("or tap here to type the name", 72, ny + 70);
-      addHit(48, ny, 704, 104, HIT_A_NAME, 0);
+      g.drawString("or tap here to type the name", 48, ny + 68);
+      addHit(24, ny, 752, 100, HIT_A_NAME, 0);
     } else {
+      int tx = 48, tw = 520;
+      if (addImg && addImgLen) {                               // product photo
+        g.fillSmoothRoundRect(36, ny + 10, 80, 80, 12, (uint32_t)0xFFFFFF);
+        g.setClipRect(36, ny + 10, 80, 80);
+        g.drawJpg(addImg, addImgLen, 36, ny + 10, 80, 80, 0, 0, 0.40f, 0.40f);
+        g.clearClipRect();
+        tx = 132; tw = 440;
+      }
       g.setFont(&fonts::FreeSansBold18pt7b);
       g.setTextColor(addName.length() ? C_INK : C_MUTED);
       String shown = addName.length() ? addName : String("Name not found");
-      g.drawString(ellipsize(g, shown, 520).c_str(), 72, ny + 36);
+      g.drawString(ellipsize(g, shown, tw).c_str(), tx, ny + 36);
       g.setFont(&fonts::FreeSans9pt7b);
       g.setTextColor(addNotFound && !addName.length() ? C_WARN : C_MUTED);
       String info = addBarcode.length() ? "UPC " + addBarcode : String("Typed by hand");
-      if (addNotFound && !addName.length()) info = "Barcode not recognized. Please enter the item name.";
-      g.drawString(ellipsize(g, info, 530).c_str(), 72, ny + 76);
-      g.fillSmoothRoundRect(620, ny + 32, 112, 40, 20, C_CARD);
+      if (addNotFound && !addName.length()) info = "Not in the food database - tap Type name.";
+      g.drawString(ellipsize(g, info, tw + 10).c_str(), tx, ny + 72);
+      g.fillSmoothRoundRect(604, ny + 28, 152, 44, 22, C_CARD);
       g.setFont(&fonts::FreeSansBold9pt7b);
       g.setTextColor(C_GREEN_DARK);
       g.setTextDatum(textdatum_t::middle_center);
-      g.drawString(addName.length() ? "Edit name" : "Type name", 676, ny + 53);
-      addHit(48, ny, 704, 104, HIT_A_NAME, 0);
+      g.drawString(addName.length() ? "Edit name" : "Type name", 680, ny + 50);
+      addHit(24, ny, 752, 100, HIT_A_NAME, 0);
     }
     g.setTextDatum(textdatum_t::top_left);
   } else if (addType == 1) {                                   // Produce
     for (int i = 0; i < 12; i++) {
       int col = i % 6, row = i / 6;
-      int w = 112, x = 48 + col * (w + 6), y = ny + row * 40;
-      chip(g, x, y, w, 34, PRODUCE[i], addName == PRODUCE[i]);
-      addHit(x, y - 3, w, 40, HIT_A_PROD, i);
+      int w = 120, x = 24 + col * (w + 6), y = ny + row * 38;
+      chip(g, x, y, w, 32, PRODUCE[i], addName == PRODUCE[i]);
+      addHit(x, y - 3, w, 38, HIT_A_PROD, i);
     }
     bool custom = addName.length();
     for (int i = 0; i < 12; i++) if (addName == PRODUCE[i]) custom = false;
-    g.fillSmoothRoundRect(48, ny + 82, 704, 26, 13, custom ? C_GREEN_SOFT : C_CARD);
+    g.fillSmoothRoundRect(24, ny + 78, 752, 26, 13, custom ? C_GREEN_SOFT : C_FIELD);
     g.setFont(&fonts::FreeSans9pt7b);
     g.setTextColor(custom ? C_GREEN_DARK : C_MUTED);
     g.setTextDatum(textdatum_t::middle_left);
-    g.drawString(custom ? ("Item: " + addName + "   (tap to edit)").c_str() : "Something else? Tap here to type it", 60, ny + 95);
+    g.drawString(custom ? ("Item: " + addName + "   (tap to edit)").c_str() : "Something else? Tap here to type it", 40, ny + 91);
     g.setTextDatum(textdatum_t::top_left);
-    addHit(48, ny + 80, 704, 30, HIT_A_NAME, 0);
+    addHit(24, ny + 76, 752, 30, HIT_A_NAME, 0);
   } else {                                                     // Leftovers
-    g.fillSmoothRoundRect(48, ny, 704, 104, 16, C_FIELD);
+    g.fillSmoothRoundRect(24, ny, 752, 100, 16, C_FIELD);
     g.setTextDatum(textdatum_t::middle_left);
     g.setFont(addName.length() ? &fonts::FreeSansBold18pt7b : &fonts::FreeSans12pt7b);
     g.setTextColor(addName.length() ? C_INK : C_MUTED_LT);
-    g.drawString(addName.length() ? ellipsize(g, addName, 640).c_str() : "Tap to type a name, e.g. Pizza, Rice, Pasta", 72, ny + 52);
+    g.drawString(addName.length() ? ellipsize(g, addName, 700).c_str() : "Tap to type a name, e.g. Pizza, Rice, Pasta", 48, ny + 50);
     g.setTextDatum(textdatum_t::top_left);
-    addHit(48, ny, 704, 104, HIT_A_NAME, 0);
+    addHit(24, ny, 752, 100, HIT_A_NAME, 0);
   }
 
-  // ---- fullness: y 214 ----
+  // ---- fullness: label y 180, chips y 200..246 ----
   g.setFont(&fonts::FreeSansBold9pt7b);
   g.setTextColor(C_INK_SOFT);
-  g.drawString("How full is it?", 48, 214);
+  g.drawString("How full is it?", 24, 178);
   for (int f = 0; f < 5; f++) {
-    int w = 134, x = 48 + f * (w + 8);
-    chip(g, x, 236, w, 42, FULLNESS_LABELS[f], f == addFull, &fonts::FreeSansBold12pt7b);
-    addHit(x, 232, w, 50, HIT_A_FULL, f);
+    int w = 146, x = 24 + f * (w + 5);
+    chip(g, x, 200, w, 46, FULLNESS_LABELS[f], f == addFull, &fonts::FreeSansBold12pt7b);
+    addHit(x, 196, w, 54, HIT_A_FULL, f);
   }
 
-  // ---- expiration: y 290 ----
+  // ---- expiration: label y 258, row y 280..336, quick chips y 346..390 ----
   g.setFont(&fonts::FreeSansBold9pt7b);
   g.setTextColor(C_INK_SOFT);
-  g.drawString("Expiration date", 48, 292);
+  g.drawString("Expiration date", 24, 256);
+
   String when;
   uint32_t whenColor = C_INK;
-  if (addDays == -2)      { when = "Not set yet";                     whenColor = C_MUTED; }
-  else if (addDays == -1) { when = "No date - set it later in the app"; whenColor = C_WARN; }
-  else if (addDays == 0)  when = prettyInDays(0) + "  (today)";
-  else if (addDays == 1)  when = prettyInDays(1) + "  (tomorrow)";
-  else                    when = prettyInDays(addDays) + "  (in " + String(addDays) + " days)";
-  if (addReadingDate) { when = "Reading the date from the camera..."; whenColor = C_INK_SOFT; }
-  g.setFont(&fonts::FreeSansBold12pt7b);
-  g.setTextColor(whenColor);
-  g.drawString(ellipsize(g, when, addType == 0 ? 400 : 560).c_str(), 190, 288);
-  if (addType == 0) {  // packaged food has a printed date the camera can read
-    g.fillSmoothRoundRect(604, 280, 148, 30, 15, addReadingDate ? C_FIELD : C_GREEN_SOFT);
-    g.setFont(&fonts::FreeSansBold9pt7b);
-    g.setTextColor(addReadingDate ? C_MUTED : C_GREEN_DARK);
-    g.setTextDatum(textdatum_t::middle_center);
-    g.drawString(addReadingDate ? "Reading..." : "Read date", 678, 295);
-    g.setTextDatum(textdatum_t::top_left);
-    addHit(600, 276, 156, 34, HIT_A_READ, 0);
-  }
+  if (addDays == -2)      { when = "Not set yet";              whenColor = C_MUTED; }
+  else if (addDays == -1) { when = "No date (set it later)";   whenColor = C_WARN; }
+  else if (addDays == 0)  when = prettyInDays(0) + " (today)";
+  else if (addDays == 1)  when = prettyInDays(1) + " (tomorrow)";
+  else                    when = prettyInDays(addDays) + " (" + String(addDays) + " days)";
+  if (addReadingDate) { when = "Reading the date..."; whenColor = C_INK_SOFT; }
 
-  g.fillSmoothRoundRect(48, 316, 56, 44, 12, C_FIELD);
-  g.fillSmoothRoundRect(110, 316, 56, 44, 12, C_FIELD);
+  bool canRead = (addType == 0);
+  int boxW = canRead ? 352 : 600;
+  // [-] [ date ] [+]
+  g.fillSmoothRoundRect(24, 280, 64, 56, 14, C_FIELD);
+  g.fillSmoothRoundRect(96, 280, boxW, 56, 14, C_FIELD);
+  g.fillSmoothRoundRect(96 + boxW + 8, 280, 64, 56, 14, C_FIELD);
   g.setFont(&fonts::FreeSansBold18pt7b);
   g.setTextColor(C_INK);
   g.setTextDatum(textdatum_t::middle_center);
-  g.drawString("-", 76, 336);
-  g.drawString("+", 138, 338);
+  g.drawString("-", 56, 306);
+  g.drawString("+", 96 + boxW + 40, 308);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor(whenColor);
+  g.drawString(ellipsize(g, when, boxW - 20).c_str(), 96 + boxW / 2, 309);
+  addHit(20, 274, 72, 68, HIT_A_MINUS, 0);
+  addHit(96 + boxW + 4, 274, 72, 68, HIT_A_PLUS, 0);
+  if (canRead) {                                               // big "Read date" button
+    int bx = 96 + boxW + 80;                                   // 528
+    g.fillSmoothRoundRect(bx, 280, 776 - bx, 56, 14, addReadingDate ? C_FIELD : C_GREEN);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(addReadingDate ? C_MUTED : (uint32_t)0xFFFFFF);
+    g.drawString(addReadingDate ? "Reading..." : "Read date", bx + (776 - bx) / 2, 309);
+    addHit(bx - 4, 272, 776 - bx + 12, 72, HIT_A_READ, 0);
+  }
   g.setTextDatum(textdatum_t::top_left);
-  addHit(44, 310, 62, 56, HIT_A_MINUS, 0);
-  addHit(106, 310, 62, 56, HIT_A_PLUS, 0);
+
   for (int q = 0; q < 5; q++) {
-    int w = 110, x = 180 + q * (w + 4);
-    chip(g, x, 316, w, 44, QUICK_LABELS[q], addDays == QUICK_DAYS[q]);
-    addHit(x, 310, w, 56, HIT_A_QUICK, q);
+    int w = 146, x = 24 + q * (w + 5);
+    chip(g, x, 346, w, 44, QUICK_LABELS[q], addDays == QUICK_DAYS[q]);
+    addHit(x, 342, w, 52, HIT_A_QUICK, q);
   }
 
-  // ---- message + buttons ----
+  // ---- message + buttons: y 400..472 ----
   if (addMsg.length()) {
     g.setFont(&fonts::FreeSans9pt7b);
     g.setTextColor(C_DANGER);
-    g.drawString(addMsg.c_str(), 48, 368);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString(ellipsize(g, addMsg, 750).c_str(), 24, 404);
+    g.setTextDatum(textdatum_t::top_left);
   }
-  g.fillSmoothRoundRect(48, 392, 200, 56, 14, C_FIELD);
-  g.fillSmoothRoundRect(260, 392, 492, 56, 14, C_GREEN);
+  g.fillSmoothRoundRect(24, 416, 220, 56, 14, C_FIELD);
+  g.fillSmoothRoundRect(256, 416, 520, 56, 14, C_GREEN);
   g.setFont(&fonts::FreeSansBold12pt7b);
   g.setTextDatum(textdatum_t::middle_center);
   g.setTextColor(C_INK_SOFT);
-  g.drawString("Cancel", 148, 420);
+  g.drawString("Cancel", 134, 444);
   g.setTextColor((uint32_t)0xFFFFFF);
-  g.drawString("Save", 506, 420);
+  g.drawString("Save", 516, 444);
   g.setTextDatum(textdatum_t::top_left);
-  addHit(48, 388, 200, 64, HIT_A_CANCEL, 0);
-  addHit(260, 388, 492, 64, HIT_A_SAVE, 0);
+  addHit(20, 412, 228, 68, HIT_A_CANCEL, 0);
+  addHit(252, 412, 528, 68, HIT_A_SAVE, 0);
 }
 
 void drawHome()
@@ -2334,17 +2602,36 @@ void handleTap(int x, int y)
       break;
     case HIT_A_CANCEL:
       addOpen = false;
+      closeCamView();
       needRedraw = true;
       break;
     case HIT_A_READ:
+      // Open the live camera view; the date is read when Capture is tapped.
+      if (!addReadingDate) {
+        camOpen = true;
+        previewWanted = true;
+        addMsg = "";
+        MainESP32Serial.println("FOCUS");
+        needRedraw = true;
+      }
+      break;
+    case HIT_C_FOCUS:
+      if (!addReadingDate) MainESP32Serial.println("FOCUS");
+      break;
+    case HIT_C_CAPTURE:
       if (!addReadingDate) {
         // The main terminal photographs the label and answers DATE:<code>:<date>
+        previewWanted = false;               // the camera is busy with the real photo
         MainESP32Serial.println("PHOTO:" + addBarcode);
         addReadingDate = true;
         dateAskedAt = millis();
         addMsg = "";
         needRedraw = true;
       }
+      break;
+    case HIT_C_BACK:
+      closeCamView();
+      needRedraw = true;
       break;
     case HIT_SWALLOW:
       break;
@@ -2397,6 +2684,7 @@ void setup()
 
   drawStatusScreen("Connecting...", "Signing in to FreshTrack.", C_WARN);
   xTaskCreatePinnedToCore(netTask, "net", 12288, NULL, 1, NULL, 0);
+  xTaskCreatePinnedToCore(previewTask, "preview", 6144, NULL, 1, NULL, 0);
 }
 
 void loop()
@@ -2437,6 +2725,18 @@ void loop()
       dateAskedAt = millis();
       needRedraw = true;
     }
+    if (addReadingDate) dateAskedAt = millis();
+  }
+  if (camOpen) {
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    if (previewNew) {
+      if (previewImg) free(previewImg);
+      previewImg = previewNew;
+      previewLen = previewNewLen;
+      previewNew = nullptr;
+      needRedraw = true;
+    }
+    xSemaphoreGive(dataMutex);
   }
   if (pendingDate.length()) {
     String iso = pendingDate, code = pendingDateCode;
@@ -2455,14 +2755,27 @@ void loop()
         addMsg = "";
         toast = "Date read from the label: " + iso;
         toastUntil = millis() + 4000;
+        closeCamView();                       // back to the form with the date filled in
       }
+      if (camOpen) previewWanted = true;     // not read: keep aiming and try again
       needRedraw = true;
     }
   }
-  if (addReadingDate && millis() - dateAskedAt > DATE_TIMEOUT_MS) {
-    addReadingDate = false;
-    addMsg = "No answer from the camera. Pick the date below.";
-    needRedraw = true;
+  if (addReadingDate) {
+    // The main terminal sends DATE_BUSY about every second while it works. If it
+    // goes quiet for 15 s (it restarted, or a wire came loose), stop waiting.
+    uint32_t now = millis();
+    if (now - dateAskedAt > 15000 && now - lastHeartbeatReceived > 15000) {
+      addReadingDate = false;
+      addMsg = "The camera stopped answering. Tap Read date to try again, or pick the date.";
+      if (camOpen) previewWanted = true;
+      needRedraw = true;
+    } else if (now - dateAskedAt > DATE_TIMEOUT_MS) {
+      addReadingDate = false;
+      addMsg = "No answer from the camera. Pick the date below.";
+      if (camOpen) previewWanted = true;
+      needRedraw = true;
+    }
   }
   // ---- new data / state from the network task ----
   if (dataVersion != seenVersion) {
@@ -2473,13 +2786,24 @@ void loop()
     bool done = lookupDone;
     String code = lookupCode, name = lookupName, err = addError;
     if (done) lookupDone = false;
+    uint8_t *img = nullptr;
+    size_t imgLen = 0;
+    if (lookupImg) {                       // photo arrived: take it over
+      if (addOpen && addType == 0 && code == addBarcode) { img = lookupImg; imgLen = lookupImgLen; }
+      else free(lookupImg);
+      lookupImg = nullptr;
+      lookupImgLen = 0;
+    }
     addError = "";
     xSemaphoreGive(dataMutex);
     if (done && addLookingUp && code == addBarcode) {
       addLookingUp = false;
       addNotFound = !name.length();
       if (!addName.length()) addName = name;
+      if (addNotFound) addMsg = "Not in the food database - tap the name to type it.";
+      // Not saved yet: pick the date (or tap Read date), then Save.
     }
+    if (img) { clearAddImg(); addImg = img; addImgLen = imgLen; }
     if (err.length()) { toast = err; toastUntil = millis() + 6000; }
     needRedraw = true;
   }
