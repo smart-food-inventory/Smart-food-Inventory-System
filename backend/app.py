@@ -713,6 +713,10 @@ def ocr_scan():
 
         elapsed = time.time() - t_start
 
+        # A label that only shows a manufacture date gets its own message (#17).
+        mfg_only = (not stable_date and
+                    date_parser.only_manufacture_date(' | '.join(all_clean_texts)))
+
         # ********* Final summary 
         print("="*62)
         print(f"  SUMMARY  ({elapsed:.2f}s | {attempts} attempt(s))")
@@ -745,7 +749,9 @@ def ocr_scan():
                 "attempts":        attempts,
                 "elapsed_seconds": round(elapsed, 2),
                 "texts_seen":      list(dict.fromkeys(all_clean_texts))[:8],
-                "message":         "Could not find date. Try repositioning item.",
+                "mfg_only":        mfg_only,
+                "message":         ("Only a manufacture date was found. Please enter the expiration date."
+                                   if mfg_only else "Could not find date. Try repositioning item."),
             }), 400
 
     except Exception as e:
