@@ -33,6 +33,32 @@
           ".validate": "newData.isString()"
         }
       }
+    },
+    "bme": {
+      ".read": "auth != null",
+      "latest": {
+        ".write": "auth != null && auth.uid === 'R5rh0ClqP5U3t3gU43NCZgVDCVr1'",
+        ".validate": "newData.hasChildren(['ts','t','h'])"
+      },
+      "history": {
+        "$ts": {
+          ".write": "auth != null && auth.uid === 'R5rh0ClqP5U3t3gU43NCZgVDCVr1'",
+          ".validate": "newData.hasChildren(['ts','t','h']) && $ts.matches(/^[0-9]{10}$/)"
+        }
+      }
+    },
+    "fridge_items": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+    "status": {
+      ".read": "auth != null"
+    },
+    "alerts": {
+      ".read": "auth != null"
+    },
+    "events": {
+      ".read": "auth != null"
     }
   }
 }
