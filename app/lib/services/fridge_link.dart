@@ -1,6 +1,8 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_database/firebase_database.dart';
 
+import 'user_db.dart';
+
 /// What the fridge screen puts in front of its device id in the QR code.
 /// Must match LINK_PREFIX in firmware/fridge_screen/config.h.
 const String kFridgeLinkPrefix = 'FRESHTRACK-LINK:';
@@ -28,11 +30,14 @@ String? deviceIdFromLinkCode(String? raw) {
 /// Links a fridge screen to the signed-in account.
 ///
 /// The fridge watches `devices/<id>/owner`; as soon as it holds this
-/// account's uid, the database rules let the fridge read and write this
-/// account's `users/<uid>/...` data, and it shows the inventory.
+/// household's id, the database rules let the fridge read and write the
+/// household's `users/<householdId>/...` data, and it shows the inventory.
+/// Anyone in the household can link or unlink it.
 Future<void> linkFridge(String deviceId) async {
-  final uid = FirebaseAuth.instance.currentUser?.uid;
-  if (uid == null) throw StateError('No signed-in user');
+  if (FirebaseAuth.instance.currentUser == null) {
+    throw StateError('No signed-in user');
+  }
+  final uid = currentHouseholdId!;
   final db = FirebaseDatabase.instance;
   await db.ref('devices/$deviceId/owner').set(uid);
   await db.ref('users/$uid/devices/$deviceId').set({
@@ -42,8 +47,10 @@ Future<void> linkFridge(String deviceId) async {
 
 /// Removes the link from both sides. The fridge goes back to its QR code.
 Future<void> unlinkFridge(String deviceId) async {
-  final uid = FirebaseAuth.instance.currentUser?.uid;
-  if (uid == null) throw StateError('No signed-in user');
+  if (FirebaseAuth.instance.currentUser == null) {
+    throw StateError('No signed-in user');
+  }
+  final uid = currentHouseholdId!;
   final db = FirebaseDatabase.instance;
   await db.ref('devices/$deviceId/owner').remove();
   await db.ref('users/$uid/devices/$deviceId').remove();

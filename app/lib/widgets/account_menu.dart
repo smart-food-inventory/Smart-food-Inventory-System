@@ -1,11 +1,14 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../screens/household_screen.dart';
 import '../screens/link_fridge_screen.dart';
 import '../services/auth_service.dart';
+import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import 'freshtrack_chrome.dart';
 
-enum _AccountAction { linkFridge, signOut }
+enum _AccountAction { household, linkFridge, signOut }
 
 /// The avatar in the top bar. Tapping it opens the account menu, where the
 /// fridge screen is linked and the user signs out.
@@ -20,6 +23,15 @@ class AccountMenuButton extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            ListTile(
+              key: const Key('account_menu_household'),
+              leading: const Icon(Icons.group_outlined, color: Ft.green),
+              title: const Text('Household'),
+              subtitle: const Text(
+                'Share this fridge with the people you live with',
+              ),
+              onTap: () => Navigator.pop(context, _AccountAction.household),
+            ),
             ListTile(
               key: const Key('account_menu_link_fridge'),
               leading: const Icon(Icons.qr_code_2, color: Ft.green),
@@ -38,7 +50,18 @@ class AccountMenuButton extends StatelessWidget {
       ),
     );
     if (choice == null || !context.mounted) return;
-    if (choice == _AccountAction.linkFridge) {
+    if (choice == _AccountAction.household) {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => HouseholdScreen(
+            myUid: uid,
+            householdId: currentHouseholdId ?? uid,
+          ),
+        ),
+      );
+    } else if (choice == _AccountAction.linkFridge) {
       await Navigator.of(
         context,
       ).push(MaterialPageRoute<void>(builder: (_) => const LinkFridgeScreen()));

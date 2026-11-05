@@ -2,23 +2,42 @@
 
 **This file is the integration contract between the three subsystems.** Changing it requires approval from both team leads (enforced by `CODEOWNERS`). If you need a field, open a PR against this file first, then implement.
 
-## Current app storage (interim)
+## Current app storage
 
-Until the household model in #5 is built, the app stores data in Firebase **Realtime Database** (not Firestore), under each signed-in user's Firebase Auth uid:
+The app stores data in Firebase **Realtime Database** (not Firestore). A household is named after the account that created it (its `householdId` is that person's uid), so someone who never shares keeps their data exactly where it always was:
 
 ```
-users/{uid}/fridge_items/{itemId}
+users/{householdId}/fridge_items/{itemId}
   name: string
   fullness: string     // "🌕 Full" | "🌔 3/4" | "🌓 1/2" | "🌒 1/4" | "🌑 Empty"
-  expiration: string   // "YYYY-MM-DD"
+  expiration: string   // "YYYY-MM-DD", or "" when it still needs a date
   type: string         // "barcode" | "produce" | "leftovers"
   barcode: string      // "" when the item was not scanned
 
-users/{uid}/shopping_cart/{itemId}
+users/{householdId}/shopping_cart/{itemId}
   name: string
+
+users/{householdId}/devices/{deviceId}
+  linkedAt: number     // fridge screens linked to this household
+
+users/{householdId}/profile/name   // the creator's display name
+users/{householdId}/invite         // the household's current invite code
+users/{householdId}/members/{uid}  // everyone else who shares it (#5, #20)
+  code: string         // the invite code they joined with
+  name: string
+  joinedAt: number
+
+memberships/{uid}: string          // householdId this person has joined
+invites/{code}                     // 6 characters, no 0/O/1/I/L
+  household: string
+  expires: number      // ms since epoch, 24 hours after it was made
+
+devices/{deviceId}/owner: string   // householdId the fridge screen shows
 ```
 
-`database.rules.json` lets a user read and write only `users/{their uid}`. The app no longer reads the old top-level `fridge_items`, `shopping_cart` and `scan_queue` paths. Once these rules are published, anything still writing to those paths (the ESP32 test scans in `scan_queue`) is blocked until devices are linked to an account.
+**Joining:** someone in the household makes a code (`invites/{code}`). The person joining writes `users/{householdId}/members/{their uid}` with that code, which the rules only allow while the code exists, points at that household and hasn't expired. Their own items move into the household, then `memberships/{their uid}` points at it. **Leaving** removes both entries; the items stay with the household. The creator can remove members; a removed member's app notices it can no longer read the household and goes back to its own space.
+
+**Rules** (`database.rules.json`): the creator, the members, and any fridge screen linked to the household can read and write `users/{householdId}`. Nobody else can. Anyone in the household can link or unlink a fridge screen.
 
 ## Firestore structure
 
