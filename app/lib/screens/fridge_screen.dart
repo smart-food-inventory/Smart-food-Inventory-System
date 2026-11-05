@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../services/offline_sync.dart';
 import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
@@ -20,6 +21,7 @@ class FridgeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ref = userRef('fridge_items');
+    keepOffline(ref);
 
     return Scaffold(
       body: SafeArea(
