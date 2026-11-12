@@ -25,6 +25,7 @@
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
+#include <LittleFS.h>
 #include <ArduinoJson.h>
 #include <time.h>
 #include <vector>
@@ -833,12 +834,73 @@ uint8_t *downloadImage(const String &url, size_t &len)
   return buf;
 }
 
+// ============================================================ product memory (FR-04)
+// Products looked up before are kept in flash, one small file per barcode
+// ("/p/<barcode>": name, photo URL, when it was saved). A repeat scan shows
+// the name straight away, with no Wi-Fi needed; entries older than 30 days
+// are refreshed when online, and if that fails the saved name is used.
+// Same rules as the app's lookupProductCached().
+const uint32_t PRODUCT_TTL_S = 30UL * 24 * 3600;
+bool productCacheOk = false;
+
+void productCacheBegin()
+{
+  productCacheOk = LittleFS.begin(true);   // formats the partition the first time
+  if (productCacheOk && !LittleFS.exists("/p")) LittleFS.mkdir("/p");
+  Serial.printf("[CACHE] product memory %s\n", productCacheOk ? "ready" : "unavailable");
+}
+
+// Only plain barcodes become file names.
+bool cacheableCode(const String &code)
+{
+  if (code.length() < 6 || code.length() > 14) return false;
+  for (size_t i = 0; i < code.length(); i++) if (!isDigit(code[i])) return false;
+  return true;
+}
+
+bool productCacheRead(const String &code, String &name, String &imageUrl, uint32_t &savedAt)
+{
+  if (!productCacheOk || !cacheableCode(code)) return false;
+  File f = LittleFS.open("/p/" + code, "r");
+  if (!f) return false;
+  name = f.readStringUntil('\n');
+  imageUrl = f.readStringUntil('\n');
+  savedAt = (uint32_t)f.readStringUntil('\n').toInt();
+  f.close();
+  name.trim();
+  imageUrl.trim();
+  return name.length() > 0;
+}
+
+void productCacheWrite(const String &code, const String &name, const String &imageUrl)
+{
+  if (!productCacheOk || !cacheableCode(code) || !name.length()) return;
+  String clean = name;
+  clean.replace('\n', ' ');
+  File f = LittleFS.open("/p/" + code, "w");
+  if (!f) return;
+  f.print(clean + "\n" + imageUrl + "\n" + String(clockReady() ? (uint32_t)time(nullptr) : 0) + "\n");
+  f.close();
+}
+
 void lookupProduct(const String &code)
 {
   String name = "", imageUrl = "";
+  String cachedName, cachedUrl;
+  uint32_t savedAt = 0;
+  bool cached = productCacheRead(code, cachedName, cachedUrl, savedAt);
+  // Fresh enough, or no clock to tell: use it and skip the network.
+  // Saved before the clock was set (savedAt 0): refresh once it is.
+  bool fresh = cached && (!clockReady() ||
+                          (savedAt && (uint32_t)time(nullptr) - savedAt < PRODUCT_TTL_S));
+  if (fresh) {
+    name = cachedName;
+    imageUrl = cachedUrl;
+    Serial.printf("[CACHE] %s -> '%s'\n", code.c_str(), name.c_str());
+  }
   String url = "https://world.openfoodfacts.org/api/v2/product/" + code +
                ".json?fields=product_name_en,product_name,brands,image_front_small_url,image_front_url";
-  for (int attempt = 0; attempt < 2 && !name.length(); attempt++) {
+  for (int attempt = 0; attempt < 2 && !name.length() && WiFi.status() == WL_CONNECTED; attempt++) {
     WiFiClientSecure c;
     c.setInsecure();
     HTTPClient h;
@@ -872,6 +934,12 @@ void lookupProduct(const String &code)
     }
   }
   Serial.printf("[OFF] %s -> '%s'\n", code.c_str(), name.c_str());
+  if (!fresh && name.length()) {
+    productCacheWrite(code, name, imageUrl);
+  } else if (!name.length() && cached) {
+    name = cachedName;             // offline or Open Food Facts down: old name beats none
+    imageUrl = cachedUrl;
+  }
 
   // Tell the UI the name first, then fetch the photo.
   xSemaphoreTake(dataMutex, portMAX_DELAY);
@@ -881,7 +949,7 @@ void lookupProduct(const String &code)
   xSemaphoreGive(dataMutex);
   bumpVersion();
 
-  if (imageUrl.length()) {
+  if (imageUrl.length() && WiFi.status() == WL_CONNECTED) {
     size_t len = 0;
     uint8_t *img = downloadImage(imageUrl, len);
     if (img) {
@@ -2772,6 +2840,7 @@ void setup()
   dataMutex = xSemaphoreCreateMutex();
   actQueue  = xQueueCreate(16, sizeof(Act));
   outboxBegin();
+  productCacheBegin();
 
   configTzTime(TIMEZONE, "pool.ntp.org", "time.google.com");
 
