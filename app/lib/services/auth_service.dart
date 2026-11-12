@@ -2,6 +2,8 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:google_sign_in/google_sign_in.dart';
 
+import 'user_db.dart';
+
 /// Thin wrapper over FirebaseAuth so screens never touch the SDK directly.
 class AuthService {
   AuthService({FirebaseAuth? auth}) : _auth = auth ?? FirebaseAuth.instance;
@@ -66,6 +68,8 @@ class AuthService {
   }
 
   Future<void> signOut() async {
+    // Forget the household so nothing reads the old fridge after sign-out.
+    setHouseholdId(null);
     if (!kIsWeb && _googleReady) {
       await GoogleSignIn.instance.signOut();
     }

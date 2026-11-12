@@ -225,7 +225,6 @@ class _TopBar extends StatelessWidget {
             border: Border.all(color: Colors.white, width: 2),
           ),
           alignment: Alignment.center,
-          // TODO(#5): show the signed-in household member's avatar.
           child: const Icon(Icons.person, size: 20, color: _Ft.muted),
         ),
       ],
@@ -356,9 +355,8 @@ class _HeroCard extends StatelessWidget {
   }
 }
 
-/// Crisper-zone preview. The mock uses a photo of the fridge interior; we do
-/// not have that asset yet, so this renders the telemetry chrome over a
-/// placeholder. TODO(#13): swap in the real camera still once scanning lands.
+/// Crisper-zone preview. Nobody is signed in on this screen, so there is no
+/// real fridge to read from: the reading is labelled as an example.
 class _HeroImage extends StatelessWidget {
   const _HeroImage();
 
@@ -421,7 +419,7 @@ class _HeroImage extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: const [
                           Text(
-                            'CRISPER ZONE',
+                            'EXAMPLE  ·  CRISPER ZONE',
                             style: TextStyle(
                               fontSize: 9.5,
                               fontWeight: FontWeight.w600,
@@ -430,7 +428,6 @@ class _HeroImage extends StatelessWidget {
                             ),
                           ),
                           SizedBox(height: 2),
-                          // TODO(#20): bind to live telemetry from the device.
                           Text(
                             '37 F  -  94% Fresh',
                             style: TextStyle(
@@ -586,9 +583,8 @@ class _Footer extends StatelessWidget {
             Icon(Icons.eco_outlined, size: 13, color: _Ft.muted),
             SizedBox(width: 6),
             Flexible(
-              // TODO(#19): compute from items actually marked as used up.
               child: Text(
-                'Saving an estimated 14.2 lbs food waste / month',
+                'See what you eat and what you throw out, every month',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11.5,
