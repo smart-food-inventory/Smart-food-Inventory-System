@@ -153,6 +153,7 @@ def read_text_openai(img, urlopen=urllib.request.urlopen) -> str:
         raise RuntimeError(f'OpenAI unreachable: {e}') from None
     try:
         answer = (data['choices'][0]['message']['content'] or '').strip()
+        answer = answer.strip('`').strip()   # some models wrap the answer in a code block
         print(f"  [PHOTO] model used: {data.get('model')}, tokens: {(data.get('usage') or {}).get('total_tokens')}")
     except (KeyError, IndexError, TypeError):
         raise RuntimeError(f'OpenAI: unexpected reply {str(data)[:200]}') from None

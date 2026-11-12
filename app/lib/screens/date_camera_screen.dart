@@ -72,7 +72,7 @@ class _DateCameraScreenState extends State<DateCameraScreen> {
       );
       final controller = CameraController(
         camera,
-        kIsWeb ? ResolutionPreset.medium : ResolutionPreset.high,
+        ResolutionPreset.high,
         enableAudio: false,
       );
       await controller.initialize();
