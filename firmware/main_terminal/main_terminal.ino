@@ -135,8 +135,14 @@ const char* FB_DEV_PASS =
 SECRET_FB_DEV_PASS;
 //"Firebase_DEVICE_PASSWORD";   NOT sure if it needs to change..this is to the EMAIL user created above
 
-#define RETENTION_SEC (5UL * 24UL * 3600UL)
-#define PEND_MAX 40
+// Climate data (System 2 -> System 1 -> Firebase). System 2 sends a reading
+// every few seconds (the EE team sets that rate); System 1 averages them and
+// uploads ONE record per window to /bme/history/<window start>, with the
+// average, min and max. The app reads these to show fridge conditions.
+#define AVG_WINDOW_SEC (30UL * 60UL)          // one upload every 30 min
+#define RETENTION_SEC (14UL * 24UL * 3600UL)  // keep two weeks of averages
+#define PEND_MAX 40                           // 40 windows = 20 h kept while offline
+#define SEND_LIVE_READING 0                   // 1 = also PUT every reading to /bme/latest
 
 WiFiClientSecure fbClient;
 HTTPClient fbHttp;
@@ -178,7 +184,7 @@ struct Rec {
   float t, tx, tn;
   float h, hx;
   float p, g;
-  uint8_t n;
+  uint16_t n;   // readings in this window
 };
 
 Rec pend[PEND_MAX];
@@ -331,7 +337,7 @@ int fbSend(
 }
 
 // ======================================================
-// MINUTE AGGREGATION
+// WINDOW AVERAGING (AVG_WINDOW_SEC)
 // ======================================================
 
 void aggReset() {
@@ -363,7 +369,7 @@ void aggFlush() {
 
   Rec &r = pend[pendCount++];
 
-  r.ts = agg.bucket * 60;
+  r.ts = agg.bucket * AVG_WINDOW_SEC;
 
   r.t = agg.t / agg.n;
   r.tx = agg.tx;
@@ -387,7 +393,7 @@ void aggAdd(
   float p,
   float g
 ) {
-  uint32_t bucket = nowSec / 60;
+  uint32_t bucket = nowSec / AVG_WINDOW_SEC;
 
   if (
     agg.n > 0 &&
@@ -461,7 +467,7 @@ void sendPending(int maxSends) {
     if (code != 200)
       return;
 
-    // Delete the record that just became 5 days old.
+    // Delete the window that just passed the retention age.
     fbSend(
       "DELETE",
       "/bme/history/" +
@@ -654,7 +660,9 @@ void uploadBMEData() {
   );
 
   if (WiFi.status() == WL_CONNECTED) {
-    // Latest reading: every sensor packet (~10 sec).
+#if SEND_LIVE_READING
+    // Live reading on every packet. Off by default: the app uses the
+    // 30-minute averages, and this is many writes a day.
     uploadLatest(
       nowSec,
       data.temperature,
@@ -664,8 +672,9 @@ void uploadBMEData() {
       data.packetNumber,
       data.sensorUptimeSeconds
     );
+#endif
 
-    // Send any completed minute records.
+    // Send any finished averaging windows (and any saved while offline).
     sendPending(3);
   }
 }
