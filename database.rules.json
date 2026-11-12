@@ -2,18 +2,63 @@
   "rules": {
     "users": {
       "$uid": {
-        ".read": "auth != null && (auth.uid === $uid || root.child('devices').child(auth.uid).child('owner').val() === $uid)",
-        ".write": "auth != null && (auth.uid === $uid || root.child('devices').child(auth.uid).child('owner').val() === $uid)"
+        ".read": "auth != null && (auth.uid === $uid || data.child('members').child(auth.uid).exists() || root.child('devices').child(auth.uid).child('owner').val() === $uid)",
+        ".write": "auth != null && (auth.uid === $uid || data.child('members').child(auth.uid).exists() || root.child('devices').child(auth.uid).child('owner').val() === $uid)",
+        "members": {
+          "$member": {
+            ".write": "auth != null && auth.uid === $member && (!newData.exists() || (newData.child('code').isString() && root.child('invites').child(newData.child('code').val()).child('household').val() === $uid && root.child('invites').child(newData.child('code').val()).child('expires').val() > now))"
+          }
+        }
+      }
+    },
+    "memberships": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && (!newData.exists() || newData.val() === $uid || (newData.isString() && root.child('users').child(newData.val()).child('members').child($uid).exists()))",
+        ".validate": "newData.isString()"
+      }
+    },
+    "invites": {
+      "$code": {
+        ".read": "auth != null",
+        ".write": "auth != null && ((!data.exists() && newData.child('household').isString() && (newData.child('household').val() === auth.uid || root.child('users').child(newData.child('household').val()).child('members').child(auth.uid).exists())) || (data.exists() && !newData.exists() && (data.child('household').val() === auth.uid || root.child('users').child(data.child('household').val()).child('members').child(auth.uid).exists())))",
+        ".validate": "$code.length === 6 && newData.hasChildren(['household', 'expires']) && newData.child('expires').isNumber()"
       }
     },
     "devices": {
       "$deviceId": {
-        ".read": "auth != null && (auth.uid === $deviceId || data.child('owner').val() === auth.uid)",
+        ".read": "auth != null && (auth.uid === $deviceId || data.child('owner').val() === auth.uid || (data.child('owner').isString() && root.child('users').child(data.child('owner').val()).child('members').child(auth.uid).exists()))",
         "owner": {
-          ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid && auth.uid !== $deviceId) || (data.val() === auth.uid && (!newData.exists() || newData.val() === auth.uid)) || (auth.uid === $deviceId && !newData.exists()))",
+          ".write": "auth != null && ((!data.exists() && newData.isString() && auth.uid !== $deviceId && (newData.val() === auth.uid || root.child('users').child(newData.val()).child('members').child(auth.uid).exists())) || (data.exists() && (data.val() === auth.uid || root.child('users').child(data.val()).child('members').child(auth.uid).exists()) && (!newData.exists() || newData.val() === data.val())) || (auth.uid === $deviceId && !newData.exists()))",
           ".validate": "newData.isString()"
         }
       }
+    },
+    "bme": {
+      ".read": "auth != null",
+      "latest": {
+        ".write": "auth != null && auth.uid === 'R5rh0ClqP5U3t3gU43NCZgVDCVr1'",
+        ".validate": "newData.hasChildren(['ts','t','h'])"
+      },
+      "history": {
+        "$ts": {
+          ".write": "auth != null && auth.uid === 'R5rh0ClqP5U3t3gU43NCZgVDCVr1'",
+          ".validate": "newData.hasChildren(['ts','t','h']) && $ts.matches(/^[0-9]{10}$/)"
+        }
+      }
+    },
+    "fridge_items": {
+      ".read": "auth != null",
+      ".write": "auth != null"
+    },
+    "status": {
+      ".read": "auth != null"
+    },
+    "alerts": {
+      ".read": "auth != null"
+    },
+    "events": {
+      ".read": "auth != null"
     }
   }
 }
