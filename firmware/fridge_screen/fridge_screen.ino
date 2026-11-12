@@ -896,6 +896,98 @@ void lookupProduct(const String &code)
   }
 }
 
+// ============================================================ offline outbox (#18)
+// A new item is written to flash first and sent from there. If Wi-Fi is down,
+// the database is unreachable, or the screen reboots, the item waits here and
+// is sent as soon as the screen is linked and online again.
+#define OUTBOX_MAX 20
+
+Preferences outboxPrefs;               // own handle: prefs is used by the net task
+SemaphoreHandle_t outboxMutex;
+volatile uint8_t outboxCount = 0;      // items waiting, for the status line
+
+String outboxKey(uint8_t slot) { return "i" + String(slot); }
+
+void outboxBegin()
+{
+  outboxMutex = xSemaphoreCreateMutex();
+  outboxPrefs.begin("outbox", true);
+  outboxCount = outboxPrefs.getUChar("n", 0);
+  outboxPrefs.end();
+  if (outboxCount) Serial.printf("[OUTBOX] %u item(s) waiting from before\n", outboxCount);
+}
+
+// false = the outbox is full
+bool outboxPush(const String &body)
+{
+  bool ok = false;
+  xSemaphoreTake(outboxMutex, portMAX_DELAY);
+  outboxPrefs.begin("outbox", false);
+  uint8_t head = outboxPrefs.getUChar("h", 0);
+  uint8_t n = outboxPrefs.getUChar("n", 0);
+  if (n < OUTBOX_MAX) {
+    outboxPrefs.putString(outboxKey((head + n) % OUTBOX_MAX).c_str(), body);
+    outboxPrefs.putUChar("n", n + 1);
+    outboxCount = n + 1;
+    ok = true;
+  }
+  outboxPrefs.end();
+  xSemaphoreGive(outboxMutex);
+  if (ok) bumpVersion();
+  return ok;
+}
+
+void outboxPop()
+{
+  xSemaphoreTake(outboxMutex, portMAX_DELAY);
+  outboxPrefs.begin("outbox", false);
+  uint8_t head = outboxPrefs.getUChar("h", 0);
+  uint8_t n = outboxPrefs.getUChar("n", 0);
+  if (n) {
+    outboxPrefs.remove(outboxKey(head).c_str());
+    outboxPrefs.putUChar("h", (head + 1) % OUTBOX_MAX);
+    outboxPrefs.putUChar("n", n - 1);
+    outboxCount = n - 1;
+  }
+  outboxPrefs.end();
+  xSemaphoreGive(outboxMutex);
+  bumpVersion();
+}
+
+// Sends waiting items, oldest first. Net task only, while linked and online.
+// Returns true if anything was sent.
+bool outboxFlush()
+{
+  bool sentAny = false;
+  for (int i = 0; i < 5 && outboxCount > 0; i++) {
+    String body;
+    xSemaphoreTake(outboxMutex, portMAX_DELAY);
+    outboxPrefs.begin("outbox", true);
+    uint8_t head = outboxPrefs.getUChar("h", 0);
+    uint8_t n = outboxPrefs.getUChar("n", 0);
+    if (n) body = outboxPrefs.getString(outboxKey(head).c_str(), "");
+    outboxPrefs.end();
+    xSemaphoreGive(outboxMutex);
+    if (!n) { outboxCount = 0; break; }
+
+    int code = body.length()
+      ? dbRequest("POST", "/users/" + ownerUid + "/fridge_items", body, nullptr)
+      : 200;                                 // empty slot: just drop it
+    // 401 = token expired, 408/429/5xx/negative = network or server trouble: keep it.
+    bool refused = code >= 400 && code < 500 && code != 401 && code != 408 && code != 429;
+    Serial.printf("[OUTBOX] send -> %d\n", code);
+    if (code != 200 && !refused) break;
+    if (refused) {
+      xSemaphoreTake(dataMutex, portMAX_DELAY);
+      addError = "The database refused an item, so it was not saved";
+      xSemaphoreGive(dataMutex);
+    }
+    outboxPop();
+    sentAny = true;
+  }
+  return sentAny;
+}
+
 void doAction(const Act &a)
 {
   if (a.type == ACT_LOOKUP) { lookupProduct(a.key); return; }
@@ -996,6 +1088,9 @@ void netTask(void *)
       }
       if (r >= 0) denied = 0;
     }
+
+    // --- items added while offline (#18) ---
+    if (netState == NS_LINKED && outboxCount > 0 && outboxFlush()) lastPoll = 0;
 
     // --- items ---
     if (netState == NS_LINKED && (lastPoll == 0 || millis() - lastPoll > POLL_MS)) {
@@ -1679,9 +1774,14 @@ void saveAdd()
   d["barcode"] = addType == 0 ? addBarcode.c_str() : "";
   std::string body;
   serializeJson(d, body);
-  postAct(ACT_ADD, "", "", String(body.c_str()));
+  if (!outboxPush(String(body.c_str()))) {
+    addMsg = "Too many items are waiting to sync. Connect to Wi-Fi, then try again.";
+    return;
+  }
 
-  toast = name + " added to your fridge";
+  bool online = (WiFi.status() == WL_CONNECTED) && netState == NS_LINKED && lastSyncOk;
+  toast = online ? name + " added to your fridge"
+                 : name + " saved here. It will sync when the screen is back online.";
   toastUntil = millis() + 4000;
   addOpen = false;
 }
@@ -2247,7 +2347,11 @@ void drawHome()
   g.setFont(&fonts::FreeSans9pt7b);
   g.setTextColor(C_MUTED);
   g.setTextDatum(textdatum_t::middle_left);
-  g.drawString(online ? "Live" : "Offline - showing last list", 38, fy);
+  String status = online ? "Live" : "Offline - showing last list";
+  if (outboxCount > 0)
+    status += " - " + String(outboxCount) + (outboxCount == 1 ? " item" : " items") +
+              (online ? " syncing" : " waiting to sync");
+  g.drawString(status, 38, fy);
   g.setTextDatum(textdatum_t::top_left);
 
   // --- undo toast ---
@@ -2667,6 +2771,7 @@ void setup()
 
   dataMutex = xSemaphoreCreateMutex();
   actQueue  = xQueueCreate(16, sizeof(Act));
+  outboxBegin();
 
   configTzTime(TIMEZONE, "pool.ntp.org", "time.google.com");
 

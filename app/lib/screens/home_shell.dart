@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../widgets/freshtrack_nav_bar.dart';
+import '../widgets/offline_banner.dart';
 import 'add_item_screen.dart';
 import 'calendar_screen.dart';
 import 'fridge_screen.dart';
@@ -39,7 +40,14 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: IndexedStack(index: currentIndex, children: pages),
+      body: Column(
+        children: [
+          const OfflineBanner(),
+          Expanded(
+            child: IndexedStack(index: currentIndex, children: pages),
+          ),
+        ],
+      ),
       bottomNavigationBar: FreshTrackNavBar(
         items: _items,
         currentIndex: currentIndex,

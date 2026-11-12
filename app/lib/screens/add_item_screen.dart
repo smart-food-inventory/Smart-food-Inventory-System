@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../services/label_reader.dart';
 import '../services/product_lookup.dart';
+import '../services/offline_sync.dart';
 import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/item_validation.dart';
@@ -174,8 +175,10 @@ class _AddItemScreenState extends State<AddItemScreen> {
         .push<String>(MaterialPageRoute(builder: (_) => const ScanScreen()));
   }
 
-  static Future<void> _saveToFirebase(Map<String, Object?> item) {
-    return userRef('fridge_items').push().set(item);
+  /// Saves to the local cache right away; Firebase sends it to the server
+  /// when there is a connection (#18), so an offline save doesn't hang.
+  static Future<void> _saveToFirebase(Map<String, Object?> item) async {
+    await queuedWrite(userRef('fridge_items').push().set(item));
   }
 
   Future<void> _scan() async {
