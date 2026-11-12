@@ -5,6 +5,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
 import '../services/label_reader.dart';
+import '../services/product_cache.dart';
 import '../services/product_lookup.dart';
 import '../services/offline_sync.dart';
 import '../services/user_db.dart';
@@ -199,7 +200,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _product = null;
       _error = null;
     });
-    final LookupProduct lookup = widget.lookup ?? lookupProduct;
+    final LookupProduct lookup = widget.lookup ?? lookupProductCached;
     final product = await lookup(trimmed);
     if (!mounted) return;
     setState(() {
