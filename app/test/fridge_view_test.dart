@@ -27,7 +27,6 @@ void main() {
           body: FridgeView(
             items: items,
             now: today,
-            showSignOut: false,
             onEaten: (item) => eaten.add(item.name),
             onDelete: (item) => deleted.add(item.name),
             onUpdate: (_, _) {},

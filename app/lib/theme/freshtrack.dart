@@ -28,6 +28,9 @@ class Ft {
   static const dangerSoft = Color(0xFFFDE7E5);
   static const amber = Color(0xFFF59E0B);
 
+  /// The typeface from the hi-fi mockups, bundled in assets/fonts.
+  static const fontFamily = 'PlusJakartaSans';
+
   static const radius = 16.0;
   static const radiusSmall = 12.0;
 
@@ -97,6 +100,7 @@ ThemeData freshTrackTheme() {
 
   return ThemeData(
     useMaterial3: true,
+    fontFamily: Ft.fontFamily,
     colorScheme: scheme,
     scaffoldBackgroundColor: Ft.scaffold,
     appBarTheme: const AppBarTheme(
@@ -106,6 +110,7 @@ ThemeData freshTrackTheme() {
       scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
+        fontFamily: Ft.fontFamily,
         fontSize: 19,
         fontWeight: FontWeight.w800,
         color: Ft.ink,

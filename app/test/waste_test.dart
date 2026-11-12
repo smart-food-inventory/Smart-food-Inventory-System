@@ -71,7 +71,6 @@ void main() {
             body: FridgeView(
               items: const [milk],
               now: DateTime(2026, 9, 10),
-              showSignOut: false,
               waste: waste,
               onEaten: (_) {},
               onTossed: (item) => tossed.add(item.name),

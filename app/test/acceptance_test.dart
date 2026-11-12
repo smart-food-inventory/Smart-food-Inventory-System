@@ -75,7 +75,6 @@ void main() {
           body: FridgeView(
             items: [item],
             now: today,
-            showSignOut: false,
             onEaten: (_) {},
             onDelete: (_) {},
             onUpdate: (_, _) {},
@@ -132,7 +131,6 @@ void main() {
           body: FridgeView(
             items: [item],
             now: today,
-            showSignOut: false,
             onEaten: (_) {},
             onDelete: (_) {},
             onUpdate: (_, _) {},
