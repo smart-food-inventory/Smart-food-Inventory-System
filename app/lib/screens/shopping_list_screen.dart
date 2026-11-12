@@ -1,343 +1,436 @@
-import 'package:firebase_database/firebase_database.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
+import '../services/offline_sync.dart';
 import '../services/user_db.dart';
+import '../theme/freshtrack.dart';
+import '../utils/inventory.dart';
+import '../utils/shopping.dart';
+import '../widgets/freshtrack_chrome.dart';
+import '../widgets/item_parts.dart';
 
-class ShoppingListScreen extends StatefulWidget {
+/// Shopping list. This widget only connects Firebase to [ShoppingView];
+/// everything visible lives in [ShoppingView] so it can be widget-tested
+/// without a database.
+class ShoppingListScreen extends StatelessWidget {
   const ShoppingListScreen({super.key});
 
   @override
-  State<ShoppingListScreen> createState() => _ShoppingListScreenState();
-}
-
-class _ShoppingListScreenState extends State<ShoppingListScreen> {
-  final TextEditingController searchController = TextEditingController();
-  String query = "";
-  bool showSuggestions = false;
-
-  @override
   Widget build(BuildContext context) {
-    final fridgeRef = userRef("fridge_items");
-    final cartRef = userRef("shopping_cart");
+    final fridge = userRef('fridge_items');
+    final cart = userRef('shopping_cart');
+    keepOffline(cart);
 
     return Scaffold(
-      appBar: AppBar(title: const Text("🛒 Shopping List")),
-      body: StreamBuilder(
-        stream: fridgeRef.onValue,
-        builder: (context, fridgeSnapshot) {
-          if (!fridgeSnapshot.hasData)
-            return const Center(child: CircularProgressIndicator());
-
-          final fridgeData = fridgeSnapshot.data!.snapshot.value;
-          if (fridgeData == null) return const Center(child: Text("No items"));
-
-          final map = Map<dynamic, dynamic>.from(fridgeData as Map);
-          final now = DateTime.now();
-
-          final items = map.entries.map((e) {
-            final item = Map<String, dynamic>.from(e.value);
-            final exp = DateTime.tryParse(item["expiration"] ?? "");
-            int daysLeft = exp != null ? exp.difference(now).inDays : 9999;
-            item["daysLeft"] = daysLeft;
-            item["key"] = e.key;
-            return item;
-          }).toList();
-
-          // Get cart items to exclude from suggestions
-          return StreamBuilder(
-            stream: cartRef.onValue,
-            builder: (context, cartSnapshot) {
-              Set<String> cartItemNames = {};
-              List<Map<String, dynamic>> cartItems = [];
-
-              if (cartSnapshot.hasData &&
-                  cartSnapshot.data!.snapshot.value != null) {
-                final cartData = Map<dynamic, dynamic>.from(
-                  cartSnapshot.data!.snapshot.value as Map,
-                );
-                cartItemNames = cartData.values
-                    .map((item) => (item as Map)['name'] as String)
-                    .toSet();
-
-                cartItems = cartData.entries.map((e) {
-                  final item = Map<String, dynamic>.from(e.value);
-                  item["key"] = e.key;
-                  return item;
-                }).toList();
+      body: SafeArea(
+        child: StreamBuilder(
+          stream: fridge.onValue,
+          builder: (context, fridgeSnap) => StreamBuilder(
+            stream: cart.onValue,
+            builder: (context, cartSnap) {
+              if (!cartSnap.hasData && !cartSnap.hasError) {
+                return const Center(child: CircularProgressIndicator());
               }
-
-              // Get recommended items (excluding those in cart)
-              final recommended = items.where((item) {
-                bool isLowFullness =
-                    item["fullness"] == "🌒 1/4" ||
-                    item["fullness"] == "🌓 1/2" ||
-                    item["fullness"] == "🌑 Empty";
-                bool isExpiringSoon =
-                    item["daysLeft"] <= 3 && item["daysLeft"] > 0;
-                bool isExpired = item["daysLeft"] <= 0;
-                bool notInCart = !cartItemNames.contains(item["name"]);
-
-                return (isLowFullness || isExpiringSoon || isExpired) &&
-                    notInCart;
-              }).toList();
-
-              recommended.sort(
-                (a, b) => a["daysLeft"].compareTo(b["daysLeft"]),
-              );
-
-              return Column(
-                children: [
-                  // Search Bar
-                  Padding(
-                    padding: const EdgeInsets.all(15),
-                    child: Column(
-                      children: [
-                        TextField(
-                          controller: searchController,
-                          decoration: InputDecoration(
-                            hintText: "Add item or search",
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            prefixIcon: const Icon(Icons.search),
-                          ),
-                          onChanged: (value) {
-                            setState(() {
-                              query = value;
-                              showSuggestions = value.isNotEmpty;
-                            });
-                          },
-                          onTap: () => setState(() => showSuggestions = true),
-                        ),
-
-                        // Suggestions Dropdown
-                        if (showSuggestions)
-                          Container(
-                            height: 120,
-                            margin: const EdgeInsets.only(top: 8),
-                            decoration: BoxDecoration(
-                              border: Border.all(color: Colors.grey),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: ListView(
-                              children: items
-                                  .where(
-                                    (item) => item["name"]
-                                        .toLowerCase()
-                                        .contains(query.toLowerCase()),
-                                  )
-                                  .take(5)
-                                  .map((item) {
-                                    return ListTile(
-                                      title: Text(item["name"]),
-                                      onTap: () {
-                                        setState(() {
-                                          searchController.text = item["name"];
-                                          query = item["name"];
-                                          showSuggestions = false;
-                                        });
-                                      },
-                                    );
-                                  })
-                                  .toList(),
-                            ),
-                          ),
-
-                        const SizedBox(height: 10),
-
-                        // Add to list Button
-                        ElevatedButton(
-                          onPressed: () =>
-                              _addToCart(searchController.text, cartRef),
-                          child: const Text("Add to List"),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const Divider(),
-
-                  // Suggested Items / Expiring Soon popup
-                  if (recommended.isNotEmpty)
-                    Column(
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 15,
-                            vertical: 10,
-                          ),
-                          child: Align(
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              "Suggested Items / Expiring Soon ⏳(${recommended.length})",
-                              style: const TextStyle(
-                                fontWeight: FontWeight.bold,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ),
-                        ),
-                        SizedBox(
-                          height: 150,
-                          child: ListView(
-                            scrollDirection: Axis.horizontal,
-                            padding: const EdgeInsets.symmetric(horizontal: 15),
-                            children: recommended.map((item) {
-                              Color cardColor = Colors.green.shade50;
-                              if (item["daysLeft"] <= 0) {
-                                cardColor = Colors.red.shade50;
-                              } else if (item["daysLeft"] <= 2) {
-                                cardColor = Colors.orange.shade50;
-                              }
-
-                              return Card(
-                                margin: const EdgeInsets.only(right: 10),
-                                color: cardColor,
-                                child: Container(
-                                  width: 140,
-                                  padding: const EdgeInsets.all(10),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        item["fullness"] ?? "?",
-                                        style: const TextStyle(fontSize: 16),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      Expanded(
-                                        child: Text(
-                                          item["name"],
-                                          style: const TextStyle(
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 12,
-                                          ),
-                                          textAlign: TextAlign.center,
-                                          maxLines: 3,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 6),
-                                      if (item["daysLeft"] <= 0)
-                                        const Text(
-                                          "Expired",
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            color: Colors.red,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        )
-                                      else if (item["daysLeft"] <= 2)
-                                        Text(
-                                          "${item["daysLeft"]} days",
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            color: Colors.orange,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        )
-                                      else
-                                        Text(
-                                          "${item["daysLeft"]} days",
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            color: Colors.amber,
-                                          ),
-                                        ),
-                                      const SizedBox(height: 6),
-                                      SizedBox(
-                                        width: double.infinity,
-                                        height: 32,
-                                        child: ElevatedButton(
-                                          onPressed: () =>
-                                              _addToCart(item["name"], cartRef),
-                                          style: ElevatedButton.styleFrom(
-                                            padding: EdgeInsets.zero,
-                                          ),
-                                          child: const Text(
-                                            "Add",
-                                            style: TextStyle(fontSize: 11),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                        ),
-                        const Divider(),
-                      ],
-                    ),
-
-                  // Shopping Cart
-                  const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        "Shopping Cart",
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                  ),
-
-                  Expanded(
-                    child: cartItems.isEmpty
-                        ? const Center(child: Text("Cart is empty"))
-                        : ListView(
-                            padding: const EdgeInsets.symmetric(horizontal: 15),
-                            children: cartItems.map((item) {
-                              return Card(
-                                margin: const EdgeInsets.symmetric(vertical: 5),
-                                child: ListTile(
-                                  leading: const Text(
-                                    "→",
-                                    style: TextStyle(
-                                      fontSize: 16,
-                                      color: Colors.grey,
-                                    ),
-                                  ),
-                                  title: Text(item["name"]),
-                                  trailing: IconButton(
-                                    icon: const Icon(Icons.delete, size: 18),
-                                    onPressed: () {
-                                      cartRef.child(item["key"]).remove();
-                                    },
-                                  ),
-                                ),
-                              );
-                            }).toList(),
-                          ),
-                  ),
-                ],
+              return ShoppingView(
+                items: itemsFromSnapshot(fridgeSnap.data?.snapshot.value),
+                cart: cartFromSnapshot(cartSnap.data?.snapshot.value),
+                imageFor: productPhoto,
+                onAdd: (name) => cart.push().set({'name': name}),
+                onToggle: (entry) =>
+                    cart.child(entry.key).update({'bought': !entry.bought}),
+                onRemove: (entry) => cart.child(entry.key).remove(),
               );
             },
-          );
-        },
+          ),
+        ),
       ),
     );
   }
+}
 
-  void _addToCart(String value, DatabaseReference cartRef) {
-    final text = value.trim();
-    if (text.isEmpty) return;
+typedef CartAction = void Function(CartEntry entry);
 
-    cartRef.push().set({"name": text});
-    searchController.clear();
+class ShoppingView extends StatefulWidget {
+  const ShoppingView({
+    super.key,
+    required this.items,
+    required this.cart,
+    required this.onAdd,
+    required this.onToggle,
+    required this.onRemove,
+    this.imageFor,
+    this.now,
+  });
 
-    setState(() {
-      query = "";
-      showSuggestions = false;
-    });
+  /// What's in the fridge, for "Buy again" and name suggestions.
+  final List<InventoryItem> items;
+  final List<CartEntry> cart;
+  final ValueChanged<String> onAdd;
+  final CartAction onToggle;
+  final CartAction onRemove;
+  final ItemImage? imageFor;
+  final DateTime? now;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Added to cart"),
-        duration: Duration(seconds: 1),
+  @override
+  State<ShoppingView> createState() => _ShoppingViewState();
+}
+
+class _ShoppingViewState extends State<ShoppingView> {
+  final _field = TextEditingController();
+
+  @override
+  void dispose() {
+    _field.dispose();
+    super.dispose();
+  }
+
+  void _add(String raw) {
+    final name = raw.trim();
+    if (name.isEmpty) return;
+    final exists = widget.cart.any(
+      (c) => c.name.toLowerCase() == name.toLowerCase(),
+    );
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (exists) {
+      messenger?.showSnackBar(
+        SnackBar(content: Text('$name is already on your list')),
+      );
+    } else {
+      widget.onAdd(name);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text('$name added to your list'),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+    _field.clear();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final toBuy = widget.cart.where((c) => !c.bought).toList();
+    final bought = widget.cart.where((c) => c.bought).toList();
+    final rebuy = rebuySuggestions(widget.items, widget.cart, now: widget.now);
+
+    // Names from the fridge that match what's being typed.
+    final typed = _field.text.trim().toLowerCase();
+    final matches = typed.isEmpty
+        ? const <String>[]
+        : {
+            for (final i in widget.items)
+              if (i.name.toLowerCase().contains(typed) &&
+                  i.name.toLowerCase() != typed)
+                i.name,
+          }.take(4).toList();
+
+    final subtitle = widget.cart.isEmpty
+        ? 'Nothing to buy yet'
+        : toBuy.isEmpty
+        ? 'All ${bought.length} picked up'
+        : '${toBuy.length} to buy'
+              '${bought.isEmpty ? '' : ', ${bought.length} picked up'}';
+
+    return ListView(
+      key: const Key('shopping_list'),
+      padding: const EdgeInsets.only(left: 16, top: 8, right: 16, bottom: 24),
+      children: [
+        const FreshTrackTopBar(),
+        const SizedBox(height: 20),
+        FtPageTitle(title: 'Shopping list', subtitle: subtitle),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                key: const Key('shopping_field'),
+                controller: _field,
+                textInputAction: TextInputAction.done,
+                textCapitalization: TextCapitalization.sentences,
+                onChanged: (_) => setState(() {}),
+                onSubmitted: _add,
+                decoration: Ft.input(
+                  hint: 'Add an item',
+                  icon: Icons.add_shopping_cart_outlined,
+                ).copyWith(fillColor: Colors.white),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 50,
+              height: 50,
+              child: IconButton.filled(
+                key: const Key('shopping_add'),
+                tooltip: 'Add to list',
+                onPressed: () => _add(_field.text),
+                style: IconButton.styleFrom(
+                  backgroundColor: Ft.green,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(Ft.radiusSmall),
+                  ),
+                ),
+                icon: const Icon(Icons.add),
+              ),
+            ),
+          ],
+        ),
+        if (matches.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final name in matches)
+                ActionChip(
+                  label: Text(name),
+                  onPressed: () => _add(name),
+                  backgroundColor: Colors.white,
+                  side: const BorderSide(color: Ft.border),
+                ),
+            ],
+          ),
+        ],
+        if (rebuy.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          FtSectionTitle(
+            title: 'Buy again',
+            trailing: Text(
+              'From your fridge',
+              style: const TextStyle(fontSize: 12.5, color: Ft.muted),
+            ),
+          ),
+          SizedBox(
+            height: 148,
+            child: ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context)
+                  .copyWith(dragDevices: PointerDeviceKind.values.toSet()),
+              child: ListView.separated(
+                key: const Key('shopping_rebuy'),
+                scrollDirection: Axis.horizontal,
+                clipBehavior: Clip.none,
+                itemCount: rebuy.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (context, i) => _RebuyCard(
+                  key: ValueKey('rebuy_${rebuy[i].item.key}'),
+                  rebuy: rebuy[i],
+                  now: widget.now,
+                  imageFor: widget.imageFor,
+                  onAdd: () => _add(rebuy[i].item.name),
+                ),
+              ),
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        if (widget.cart.isEmpty)
+          const FtEmptyState(
+            icon: Icons.shopping_basket_outlined,
+            title: 'Your list is empty',
+            message: 'Type an item above, or add one from your fridge.',
+          )
+        else ...[
+          if (toBuy.isNotEmpty) ...[
+            const FtSectionTitle(title: 'To buy'),
+            for (final entry in toBuy) _row(entry),
+          ],
+          if (bought.isNotEmpty) ...[
+            FtSectionTitle(
+              title: 'Picked up',
+              trailing: TextButton(
+                key: const Key('shopping_clear'),
+                onPressed: () {
+                  for (final entry in bought) {
+                    widget.onRemove(entry);
+                  }
+                },
+                child: const Text('Clear'),
+              ),
+            ),
+            for (final entry in bought) _row(entry),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _row(CartEntry entry) => _CartRow(
+    key: ValueKey('cart_${entry.key}'),
+    entry: entry,
+    onToggle: () => widget.onToggle(entry),
+    onRemove: () => widget.onRemove(entry),
+  );
+}
+
+class _RebuyCard extends StatelessWidget {
+  const _RebuyCard({
+    super.key,
+    required this.rebuy,
+    required this.onAdd,
+    this.imageFor,
+    this.now,
+  });
+
+  final Rebuy rebuy;
+  final VoidCallback onAdd;
+  final ItemImage? imageFor;
+  final DateTime? now;
+
+  @override
+  Widget build(BuildContext context) {
+    final item = rebuy.item;
+    final days = item.daysLeft(now: now);
+    final urgent = rebuy.reason != RebuyReason.runningLow;
+    return Semantics(
+      button: true,
+      label: 'Add ${item.name} to your list. ${rebuy.reason.label}.',
+      excludeSemantics: true,
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(Ft.radius),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Ft.radius),
+          onTap: onAdd,
+          child: Container(
+            width: 132,
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    ItemThumb(
+                      key: ValueKey('thumb_${item.key}_${item.barcode}'),
+                      item: item,
+                      days: days,
+                      imageFor: imageFor,
+                      size: 44,
+                    ),
+                    const Spacer(),
+                    Container(
+                      width: 30,
+                      height: 30,
+                      decoration: const BoxDecoration(
+                        color: Ft.greenSoft,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.add,
+                        size: 18,
+                        color: Ft.greenDark,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: Text(
+                    item.name,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      height: 1.25,
+                      fontWeight: FontWeight.w700,
+                      color: Ft.ink,
+                    ),
+                  ),
+                ),
+                Text(
+                  rebuy.reason.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: urgent ? Ft.danger : Ft.warn,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CartRow extends StatelessWidget {
+  const _CartRow({
+    super.key,
+    required this.entry,
+    required this.onToggle,
+    required this.onRemove,
+  });
+
+  final CartEntry entry;
+  final VoidCallback onToggle;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final done = entry.bought;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(Ft.radius),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Ft.radius),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.only(left: 14, right: 2),
+            child: Row(
+              children: [
+                Semantics(
+                  checked: done,
+                  label: done
+                      ? '${entry.name}, picked up'
+                      : '${entry.name}, to buy',
+                  excludeSemantics: true,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: done ? Ft.green : Colors.transparent,
+                      border: Border.all(
+                        color: done ? Ft.green : Ft.mutedLight,
+                        width: 2,
+                      ),
+                    ),
+                    child: done
+                        ? const Icon(Icons.check, size: 16, color: Colors.white)
+                        : null,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Text(
+                      entry.name,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: done ? Ft.muted : Ft.ink,
+                        decoration: done ? TextDecoration.lineThrough : null,
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: Key('cart_remove_${entry.key}'),
+                  tooltip: 'Remove ${entry.name}',
+                  onPressed: onRemove,
+                  icon: const Icon(Icons.close, size: 20, color: Ft.muted),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

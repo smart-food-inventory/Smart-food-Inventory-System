@@ -2,7 +2,6 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
 import '../services/offline_sync.dart';
-import '../services/product_cache.dart';
 import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
@@ -10,7 +9,9 @@ import '../utils/inventory.dart';
 import '../utils/item_validation.dart';
 import '../utils/waste.dart';
 import '../widgets/freshtrack_chrome.dart';
+import '../widgets/fridge_summary.dart';
 import '../widgets/fullness_picker.dart';
+import '../widgets/item_parts.dart';
 import 'add_item_screen.dart';
 
 /// Inventory-Screen, built to the "Fridge Inventory" hi-fi mockup.
@@ -58,7 +59,7 @@ class FridgeScreen extends StatelessWidget {
                 waste: historySnap.hasData
                     ? WasteSummary.fromHistory(historySnap.data!.snapshot.value)
                     : null,
-                imageFor: _productPhoto,
+                imageFor: productPhoto,
                 onEaten: (item) => finish(item, ItemOutcome.eaten),
                 onTossed: (item) => finish(item, ItemOutcome.tossed),
                 onDelete: (item) => ref.child(item.key).remove(),
@@ -76,17 +77,7 @@ class FridgeScreen extends StatelessWidget {
   }
 }
 
-/// The product photo for a scanned item, from what the phone remembers
-/// about its barcode (or Open Food Facts the first time).
-Future<String?> _productPhoto(InventoryItem item) async {
-  if (item.barcode.isEmpty) return null;
-  final product = await lookupProductCached(item.barcode);
-  final url = product?.imageUrl ?? '';
-  return url.isEmpty ? null : url;
-}
-
 typedef ItemAction = void Function(InventoryItem item);
-typedef ItemImage = Future<String?> Function(InventoryItem item);
 typedef ItemUpdate = void Function(
   InventoryItem item,
   Map<String, Object?> changes,
@@ -158,7 +149,7 @@ class _FridgeViewState extends State<FridgeView> {
         // Link fridge and Sign out live in the account menu (the avatar).
         FreshTrackTopBar(hasAlerts: summary.expiringSoon > 0),
         const SizedBox(height: 16),
-        _StatsRow(summary: summary),
+        FridgeSummaryPanel(items: widget.items, summary: summary, now: now),
         if (widget.waste != null && !widget.waste!.isEmpty) ...[
           const SizedBox(height: 8),
           _WasteCard(summary: widget.waste!),
@@ -283,55 +274,6 @@ class _FridgeViewState extends State<FridgeView> {
   }
 }
 
-class _StatsRow extends StatelessWidget {
-  const _StatsRow({required this.summary});
-
-  final InventorySummary summary;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _StatCard(
-            key: const Key('stat_total'),
-            icon: Icons.inventory_2_outlined,
-            value: '${summary.total}',
-            label: 'TOTAL ITEMS',
-            background: Colors.white,
-            foreground: Ft.ink,
-            accent: Ft.greenDark,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _StatCard(
-            key: const Key('stat_expiring'),
-            icon: Icons.warning_amber_rounded,
-            value: '${summary.expiringSoon}',
-            label: 'EXPIRING SOON',
-            background: Ft.warnSoft,
-            foreground: Ft.warn,
-            accent: Ft.warn,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _StatCard(
-            key: const Key('stat_fresh'),
-            icon: Icons.eco_outlined,
-            value: '${summary.freshPercent}%',
-            label: 'FRESH SCORE',
-            background: Ft.greenSoft,
-            foreground: Ft.greenDark,
-            accent: Ft.green,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 /// "Last 30 days: 12 eaten, 3 thrown out. 80% used" (FR-14).
 class _WasteCard extends StatelessWidget {
   const _WasteCard({required this.summary});
@@ -368,68 +310,6 @@ class _WasteCard extends StatelessWidget {
               child: Text(
                 text,
                 style: const TextStyle(color: Ft.inkSoft, fontSize: 14),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StatCard extends StatelessWidget {
-  const _StatCard({
-    super.key,
-    required this.icon,
-    required this.value,
-    required this.label,
-    required this.background,
-    required this.foreground,
-    required this.accent,
-  });
-
-  final IconData icon;
-  final String value;
-  final String label;
-  final Color background;
-  final Color foreground;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      container: true,
-      label: '$label: $value',
-      excludeSemantics: true,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(Ft.radius),
-          boxShadow: background == Colors.white ? Ft.cardShadow : null,
-        ),
-        child: Column(
-          children: [
-            Icon(icon, size: 18, color: accent),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: foreground,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 9.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
-                color: foreground.withValues(alpha: 0.8),
               ),
             ),
           ],
@@ -523,38 +403,6 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-/// Colours for an item's status, from the hi-fi palette.
-({Color fg, Color bg}) _statusColors(int? days) {
-  if (days == null) return (fg: Ft.muted, bg: Ft.borderSoft);
-  if (days <= 0) return (fg: Ft.danger, bg: Ft.dangerSoft);
-  if (days <= kExpiringSoonDays) return (fg: Ft.warn, bg: Ft.warnSoft);
-  return (fg: Ft.greenDark, bg: Ft.greenSoft);
-}
-
-IconData _typeIcon(String type) {
-  switch (type) {
-    case 'produce':
-      return Icons.eco_outlined;
-    case 'leftovers':
-      return Icons.lunch_dining_outlined;
-    default:
-      return Icons.inventory_2_outlined;
-  }
-}
-
-String _typeLabel(String type) {
-  switch (type) {
-    case 'produce':
-      return 'Produce';
-    case 'leftovers':
-      return 'Leftovers';
-    case 'barcode':
-      return 'Packaged';
-    default:
-      return 'Item';
-  }
-}
-
 class _ItemCard extends StatelessWidget {
   const _ItemCard({
     super.key,
@@ -580,7 +428,7 @@ class _ItemCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final days = item.daysLeft(now: now);
-    final colors = _statusColors(days);
+    final colors = statusColors(days);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
@@ -604,11 +452,11 @@ class _ItemCard extends StatelessWidget {
               ),
               child: Row(
                 children: [
-                  _ItemThumb(
+                  ItemThumb(
                     key: ValueKey('thumb_${item.key}_${item.barcode}'),
                     item: item,
+                    days: days,
                     imageFor: imageFor,
-                    colors: colors,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -654,7 +502,7 @@ class _ItemCard extends StatelessWidget {
                                   [
                                     if (days == null) expiryLabel(days),
                                     item.fullnessText,
-                                    _typeLabel(item.type),
+                                    typeLabel(item.type),
                                   ].join(' · '),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -733,64 +581,6 @@ class _ItemCard extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// The item's picture: its product photo when one is known, otherwise an
-/// icon for its type on the status colour.
-class _ItemThumb extends StatefulWidget {
-  const _ItemThumb({
-    super.key,
-    required this.item,
-    required this.imageFor,
-    required this.colors,
-  });
-
-  final InventoryItem item;
-  final ItemImage? imageFor;
-  final ({Color fg, Color bg}) colors;
-
-  @override
-  State<_ItemThumb> createState() => _ItemThumbState();
-}
-
-class _ItemThumbState extends State<_ItemThumb> {
-  static const _size = 52.0;
-  String? _url;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.imageFor?.call(widget.item).then((url) {
-      if (mounted && url != null) setState(() => _url = url);
-    }, onError: (Object _) {});
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final icon = Container(
-      width: _size,
-      height: _size,
-      decoration: BoxDecoration(
-        color: widget.colors.bg,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: Icon(_typeIcon(widget.item.type), color: widget.colors.fg),
-    );
-    final url = _url;
-    if (url == null) return icon;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: Image.network(
-        url,
-        width: _size,
-        height: _size,
-        fit: BoxFit.cover,
-        excludeFromSemantics: true,
-        errorBuilder: (_, _, _) => icon,
-        loadingBuilder: (_, child, progress) => progress == null ? child : icon,
       ),
     );
   }

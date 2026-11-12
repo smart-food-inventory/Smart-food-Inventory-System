@@ -13,6 +13,12 @@ class Ft {
   static const green = Color(0xFF12A45C);
   static const greenDark = Color(0xFF0E7A45);
   static const greenSoft = Color(0xFFE3F1EA);
+
+  /// Deep green behind the Fridge summary: the one dark surface in the app.
+  static const forest = Color(0xFF0D3B2B);
+  static const mint = Color(0xFF86E3B0);
+  static const coral = Color(0xFFFF9383);
+  static const honey = Color(0xFFFFCB6B);
   static const ink = Color(0xFF0F172A);
   static const inkSoft = Color(0xFF475467);
   static const muted = Color(0xFF5F6B7E);
