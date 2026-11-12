@@ -91,6 +91,10 @@ class _AddItemScreenState extends State<AddItemScreen> {
   bool _lookingUp = false;
   bool _barcodeUnknown = false;
 
+  /// The scanner closed without a barcode (DT-1 R5/R6). The name box is
+  /// shown anyway so the item can still be added.
+  bool _scanMissed = false;
+
   DateTime? _expiration;
   String _fullness = _fullnessOptions.first;
 
@@ -167,6 +171,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
         _barcodeField.clear();
         _product = null;
         _barcodeUnknown = false;
+        _scanMissed = false;
       }
     });
   }
@@ -185,7 +190,11 @@ class _AddItemScreenState extends State<AddItemScreen> {
   Future<void> _scan() async {
     final ScanBarcode scan = widget.scanBarcode ?? _openScanner;
     final code = await scan(context);
-    if (code == null || !mounted) return;
+    if (!mounted) return;
+    if (code == null || code.trim().isEmpty) {
+      if (_barcode.isEmpty) setState(() => _scanMissed = true);
+      return;
+    }
     _barcodeField.text = code;
     await _lookUp(code);
   }
@@ -197,6 +206,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _barcode = trimmed;
       _lookingUp = true;
       _barcodeUnknown = false;
+      _scanMissed = false;
       _product = null;
       _error = null;
     });
@@ -326,6 +336,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _barcode = '';
       _product = null;
       _barcodeUnknown = false;
+      _scanMissed = false;
       _expiration = null;
       _fullness = _fullnessOptions.first;
       _labelMessage = null;
@@ -574,7 +585,16 @@ class _AddItemScreenState extends State<AddItemScreen> {
               background: Ft.warnSoft,
             ),
           ],
-          if (_barcode.isNotEmpty && !_lookingUp) ...[
+          if (_scanMissed && _barcode.isEmpty) ...[
+            const SizedBox(height: 12),
+            const _Notice(
+              key: Key('add_item_scan_missed'),
+              text: kNoBarcodeScanned,
+              color: Ft.warn,
+              background: Ft.warnSoft,
+            ),
+          ],
+          if ((_barcode.isNotEmpty || _scanMissed) && !_lookingUp) ...[
             const SizedBox(height: 12),
             _nameField('Item name'),
           ],
