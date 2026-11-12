@@ -10,6 +10,10 @@ const kDateInPast = 'Expiration date cannot be in the past';
 const kBarcodeNotRecognized =
     'Barcode not recognized. Please enter the item name.';
 
+/// Shown when the scanner closes without reading a barcode (DT-1 R5/R6).
+const kNoBarcodeScanned =
+    'No barcode scanned. Type the number above, or enter the item name.';
+
 /// Returns the first problem with the form, or null when it can be saved.
 ///
 /// Today counts as valid: food that expires today is still in date.
