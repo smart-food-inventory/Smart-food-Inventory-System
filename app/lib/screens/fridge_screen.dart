@@ -1,3 +1,4 @@
+import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
 import '../services/offline_sync.dart';
@@ -6,6 +7,7 @@ import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
 import '../utils/inventory.dart';
 import '../utils/item_validation.dart';
+import '../utils/waste.dart';
 import '../widgets/freshtrack_chrome.dart';
 import '../widgets/link_fridge_button.dart';
 import '../widgets/sign_out_button.dart';
@@ -22,6 +24,17 @@ class FridgeScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final ref = userRef('fridge_items');
     keepOffline(ref);
+    final history = userRef('history');
+    keepOffline(history);
+
+    // Eaten or thrown out: keep a note for the waste summary (FR-12, FR-14),
+    // then take it off the list.
+    void finish(InventoryItem item, ItemOutcome outcome) {
+      history.push().set(
+        historyEntry(item, outcome, at: ServerValue.timestamp),
+      );
+      ref.child(item.key).remove();
+    }
 
     return Scaffold(
       body: SafeArea(
@@ -38,14 +51,22 @@ class FridgeScreen extends StatelessWidget {
             if (!snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            return FridgeView(
-              items: itemsFromSnapshot(snapshot.data!.snapshot.value),
-              onEaten: (item) => ref.child(item.key).remove(),
-              onDelete: (item) => ref.child(item.key).remove(),
-              onUpdate: (item, changes) => ref.child(item.key).update(changes),
-              onAddItem: () => Navigator.of(
-                context,
-              ).push(MaterialPageRoute(builder: (_) => const AddItemScreen())),
+            return StreamBuilder(
+              stream: history.limitToLast(500).onValue,
+              builder: (context, historySnap) => FridgeView(
+                items: itemsFromSnapshot(snapshot.data!.snapshot.value),
+                waste: historySnap.hasData
+                    ? WasteSummary.fromHistory(historySnap.data!.snapshot.value)
+                    : null,
+                onEaten: (item) => finish(item, ItemOutcome.eaten),
+                onTossed: (item) => finish(item, ItemOutcome.tossed),
+                onDelete: (item) => ref.child(item.key).remove(),
+                onUpdate: (item, changes) =>
+                    ref.child(item.key).update(changes),
+                onAddItem: () => Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const AddItemScreen()),
+                ),
+              ),
             );
           },
         ),
@@ -69,6 +90,8 @@ class FridgeView extends StatefulWidget {
     required this.onDelete,
     required this.onUpdate,
     required this.onAddItem,
+    this.onTossed,
+    this.waste,
     this.now,
     this.showSignOut = true,
   });
@@ -76,6 +99,12 @@ class FridgeView extends StatefulWidget {
   final List<InventoryItem> items;
   final ItemAction onEaten;
   final ItemAction onDelete;
+
+  /// "Threw it out" in the item menu; hidden when null.
+  final ItemAction? onTossed;
+
+  /// Eaten vs. thrown out lately; the card is hidden while null or empty.
+  final WasteSummary? waste;
   final ItemUpdate onUpdate;
   final VoidCallback onAddItem;
 
@@ -125,6 +154,10 @@ class _FridgeViewState extends State<FridgeView> {
         ),
         const SizedBox(height: 16),
         _StatsRow(summary: summary),
+        if (widget.waste != null && !widget.waste!.isEmpty) ...[
+          const SizedBox(height: 8),
+          _WasteCard(summary: widget.waste!),
+        ],
         const SizedBox(height: 14),
         TextField(
           key: const Key('fridge_search'),
@@ -211,6 +244,7 @@ class _FridgeViewState extends State<FridgeView> {
       onEdit: () => _showEditSheet(item),
       onAddDate: () => _addDate(item),
       onDelete: () => widget.onDelete(item),
+      onTossed: widget.onTossed == null ? null : () => widget.onTossed!(item),
     );
   }
 
@@ -288,6 +322,51 @@ class _StatsRow extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// "Last 30 days: 12 eaten, 3 thrown out. 80% used" (FR-14).
+class _WasteCard extends StatelessWidget {
+  const _WasteCard({required this.summary});
+
+  final WasteSummary summary;
+
+  @override
+  Widget build(BuildContext context) {
+    final good = summary.usedPercent >= 80;
+    final text =
+        'Last $kWasteWindowDays days: ${summary.text}. '
+        '${summary.usedPercent}% used';
+    return Semantics(
+      container: true,
+      label: text,
+      excludeSemantics: true,
+      child: Container(
+        key: const Key('waste_summary'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          boxShadow: Ft.cardShadow,
+        ),
+        child: Row(
+          children: [
+            Icon(
+              good ? Icons.recycling : Icons.delete_outline,
+              size: 20,
+              color: good ? Ft.green : Ft.warn,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                text,
+                style: const TextStyle(color: Ft.inkSoft, fontSize: 14),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -478,6 +557,7 @@ class _ItemCard extends StatelessWidget {
     required this.onEdit,
     required this.onAddDate,
     required this.onDelete,
+    this.onTossed,
     this.now,
   });
 
@@ -487,6 +567,7 @@ class _ItemCard extends StatelessWidget {
   final VoidCallback onEdit;
   final VoidCallback onAddDate;
   final VoidCallback onDelete;
+  final VoidCallback? onTossed;
 
   @override
   Widget build(BuildContext context) {
@@ -604,11 +685,21 @@ class _ItemCard extends StatelessWidget {
                   icon: const Icon(Icons.more_vert, color: Ft.muted),
                   onSelected: (value) {
                     if (value == 'edit') onEdit();
+                    if (value == 'tossed') onTossed?.call();
                     if (value == 'delete') onDelete();
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'edit', child: Text('Edit')),
-                    PopupMenuItem(value: 'delete', child: Text('Delete')),
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                    if (onTossed != null)
+                      PopupMenuItem(
+                        key: Key('tossed_${item.key}'),
+                        value: 'tossed',
+                        child: const Text('Threw it out'),
+                      ),
+                    const PopupMenuItem(
+                      value: 'delete',
+                      child: Text('Delete (added by mistake)'),
+                    ),
                   ],
                 ),
               ],

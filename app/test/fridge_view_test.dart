@@ -156,7 +156,7 @@ void main() {
     await pump(tester, [milk]);
     await tester.tap(find.byKey(const Key('menu_m')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Delete'));
+    await tester.tap(find.text('Delete (added by mistake)'));
     await tester.pumpAndSettle();
     expect(deleted, ['Milk']);
   });
