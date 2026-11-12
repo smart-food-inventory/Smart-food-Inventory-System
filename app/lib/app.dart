@@ -6,6 +6,7 @@ import 'services/auth_service.dart';
 import 'services/household_service.dart';
 import 'services/user_db.dart';
 import 'theme/freshtrack.dart';
+import 'widgets/expiry_reminders.dart';
 
 class SmartFridgeApp extends StatelessWidget {
   const SmartFridgeApp({super.key, this.authService});
@@ -101,7 +102,10 @@ class _HouseholdGateState extends State<HouseholdGate> {
           );
         }
         setHouseholdId(id);
-        return KeyedSubtree(key: ValueKey(id), child: const HomeShell());
+        return KeyedSubtree(
+          key: ValueKey(id),
+          child: const ExpiryReminders(child: HomeShell()),
+        );
       },
     );
   }

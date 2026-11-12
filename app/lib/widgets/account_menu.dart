@@ -5,10 +5,12 @@ import '../screens/household_screen.dart';
 import '../screens/link_fridge_screen.dart';
 import '../services/auth_service.dart';
 import '../services/user_db.dart';
+import '../utils/reminders.dart';
+import 'expiry_reminders.dart';
 import '../theme/freshtrack.dart';
 import 'freshtrack_chrome.dart';
 
-enum _AccountAction { household, linkFridge, signOut }
+enum _AccountAction { household, reminders, linkFridge, signOut }
 
 /// The avatar in the top bar. Tapping it opens the account menu, where the
 /// fridge screen is linked and the user signs out.
@@ -31,6 +33,18 @@ class AccountMenuButton extends StatelessWidget {
                 'Share this fridge with the people you live with',
               ),
               onTap: () => Navigator.pop(context, _AccountAction.household),
+            ),
+            ListTile(
+              key: const Key('account_menu_reminders'),
+              leading: const Icon(
+                Icons.notifications_outlined,
+                color: Ft.green,
+              ),
+              title: const Text('Expiry reminders'),
+              subtitle: const Text(
+                'A note at 9 am about food that expires soon',
+              ),
+              onTap: () => Navigator.pop(context, _AccountAction.reminders),
             ),
             ListTile(
               key: const Key('account_menu_link_fridge'),
@@ -61,12 +75,58 @@ class AccountMenuButton extends StatelessWidget {
           ),
         ),
       );
+    } else if (choice == _AccountAction.reminders) {
+      await _pickReminderDays(context);
     } else if (choice == _AccountAction.linkFridge) {
       await Navigator.of(
         context,
       ).push(MaterialPageRoute<void>(builder: (_) => const LinkFridgeScreen()));
     } else {
       await _confirmAndSignOut(context);
+    }
+  }
+
+  Future<void> _pickReminderDays(BuildContext context) async {
+    final ref = userRef('settings/reminderDays');
+    final current = readReminderDays((await ref.get()).value);
+    if (!context.mounted) return;
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Remind me'),
+        children: [
+          for (final d in kReminderDayChoices)
+            SimpleDialogOption(
+              key: Key('reminder_days_$d'),
+              onPressed: () => Navigator.pop(context, d),
+              child: Row(
+                children: [
+                  Icon(
+                    d == current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    color: Ft.green,
+                  ),
+                  const SizedBox(width: 12),
+                  Text(reminderChoiceLabel(d)),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+    if (picked == null || picked == current) return;
+    await ref.set(picked);
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            picked == 0
+                ? 'Expiry reminders are off'
+                : 'You will be reminded ${reminderChoiceLabel(picked).toLowerCase()} food expires',
+          ),
+        ),
+      );
     }
   }
 

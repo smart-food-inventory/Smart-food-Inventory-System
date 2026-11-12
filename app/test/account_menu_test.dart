@@ -16,6 +16,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('account_menu_household')), findsOneWidget);
+      expect(find.byKey(const Key('account_menu_reminders')), findsOneWidget);
       expect(find.byKey(const Key('account_menu_link_fridge')), findsOneWidget);
       expect(find.byKey(const Key('account_menu_sign_out')), findsOneWidget);
     },
