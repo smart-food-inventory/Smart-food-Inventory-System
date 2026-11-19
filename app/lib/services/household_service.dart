@@ -54,6 +54,68 @@ String memberName(User? user) {
 /// `users/<householdId>/members/<uid>` and remember which household they are
 /// in at `memberships/<uid>`. The database rules let members read and write
 /// the household's data, and nobody else.
+/// Lists that move into a household when someone joins it.
+const _movedOnJoin = ['fridge_items', 'shopping_cart', 'history'];
+
+/// Builds the member list from the owner's stored name and the members
+/// map (`uid -> name`), updating whenever either changes. Pure, for tests.
+Stream<List<HouseholdMember>> combineMembers({
+  required String householdId,
+  required Stream<Object?> ownerNames,
+  required Stream<Map<String, Object?>> members,
+  required String fallbackOwnerName,
+}) {
+  late final StreamController<List<HouseholdMember>> out;
+  Object? owner;
+  Map<String, Object?>? list;
+  final subs = <StreamSubscription<Object?>>[];
+
+  void emit() {
+    final current = list;
+    if (current == null) return;
+    out.add([
+      HouseholdMember(
+        uid: householdId,
+        name: owner is String && (owner as String).isNotEmpty
+            ? owner as String
+            : fallbackOwnerName,
+        isOwner: true,
+      ),
+      for (final e in current.entries)
+        HouseholdMember(
+          uid: e.key,
+          name: e.value is String && (e.value as String).isNotEmpty
+              ? e.value as String
+              : 'Household member',
+        ),
+    ]);
+  }
+
+  out = StreamController<List<HouseholdMember>>(
+    onListen: () {
+      subs
+        ..add(
+          ownerNames.listen((v) {
+            owner = v;
+            emit();
+          }, onError: out.addError),
+        )
+        ..add(
+          members.listen((v) {
+            list = v;
+            emit();
+          }, onError: out.addError),
+        );
+    },
+    onCancel: () async {
+      for (final s in subs) {
+        await s.cancel();
+      }
+    },
+  );
+  return out.stream;
+}
+
 class HouseholdService {
   HouseholdService({FirebaseDatabase? database, FirebaseAuth? auth})
     : _db = database ?? FirebaseDatabase.instance,
@@ -151,9 +213,10 @@ class HouseholdService {
       'joinedAt': ServerValue.timestamp,
     });
 
-    // Bring my items along, then clear my old space.
+    // Bring my items and my eaten / thrown-out history along, then clear my
+    // old space.
     final moves = <String, Object?>{};
-    for (final list in const ['fridge_items', 'shopping_cart']) {
+    for (final list in _movedOnJoin) {
       final snap = await _db.ref('users/$uid/$list').get();
       for (final child in snap.children) {
         moves['users/$householdId/$list/${child.key}'] = child.value;
@@ -161,9 +224,19 @@ class HouseholdService {
     }
     if (moves.isNotEmpty) {
       await _db.ref().update(moves);
-      await _db.ref('users/$uid/fridge_items').remove();
-      await _db.ref('users/$uid/shopping_cart').remove();
+      for (final list in _movedOnJoin) {
+        await _db.ref('users/$uid/$list').remove();
+      }
     }
+
+    // An invite I made for my own fridge would now lead to an empty one.
+    try {
+      final myInvite = await _db.ref('users/$uid/invite').get();
+      if (myInvite.value is String) {
+        await _db.ref('invites/${myInvite.value}').remove();
+      }
+      await _db.ref('users/$uid/invite').remove();
+    } catch (_) {}
 
     await _db.ref('memberships/$uid').set(householdId);
     return householdId;
@@ -187,33 +260,33 @@ class HouseholdService {
   }
 
   /// Everyone in the current household, the person who made it first.
+  ///
+  /// Listens only to the member list and the owner's name, not the whole
+  /// household, so opening this screen doesn't download every item and the
+  /// full eaten / thrown-out history.
   Stream<List<HouseholdMember>> watchMembers() {
     final householdId = currentHouseholdId;
     if (householdId == null) return Stream.value(const []);
-    return _db.ref('users/$householdId').onValue.map((event) {
-      final snap = event.snapshot;
-      final ownerName = snap.child('profile/name').value;
-      final members = <HouseholdMember>[
-        HouseholdMember(
-          uid: householdId,
-          name: ownerName is String
-              ? ownerName
-              : (householdId == _auth.currentUser?.uid
-                    ? memberName(_auth.currentUser)
-                    : 'Household owner'),
-          isOwner: true,
-        ),
-      ];
-      for (final m in snap.child('members').children) {
-        final name = m.child('name').value;
-        members.add(
-          HouseholdMember(
-            uid: m.key!,
-            name: name is String && name.isNotEmpty ? name : 'Household member',
+    final home = _db.ref('users/$householdId');
+    final me = _auth.currentUser;
+    return combineMembers(
+      householdId: householdId,
+      ownerNames: home
+          .child('profile/name')
+          .onValue
+          .map((e) => e.snapshot.value),
+      members: home
+          .child('members')
+          .onValue
+          .map(
+            (e) => {
+              for (final m in e.snapshot.children)
+                m.key!: m.child('name').value,
+            },
           ),
-        );
-      }
-      return members;
-    });
+      fallbackOwnerName: householdId == me?.uid
+          ? memberName(me)
+          : 'Household owner',
+    );
   }
 }

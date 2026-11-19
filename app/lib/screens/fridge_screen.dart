@@ -9,6 +9,7 @@ import '../utils/inventory.dart';
 import '../utils/item_validation.dart';
 import '../utils/waste.dart';
 import '../widgets/freshtrack_chrome.dart';
+import '../widgets/fridge_conditions.dart';
 import '../widgets/fridge_summary.dart';
 import '../widgets/fullness_picker.dart';
 import '../widgets/item_parts.dart';
@@ -54,8 +55,11 @@ class FridgeScreen extends StatelessWidget {
             }
             return StreamBuilder(
               stream: history.limitToLast(500).onValue,
-              builder: (context, historySnap) => FridgeView(
-                items: itemsFromSnapshot(snapshot.data!.snapshot.value),
+              builder: (context, historySnap) {
+                final items = itemsFromSnapshot(snapshot.data!.snapshot.value);
+                return FridgeView(
+                items: items,
+                conditions: FridgeConditionsCard(items: items),
                 waste: historySnap.hasData
                     ? WasteSummary.fromHistory(historySnap.data!.snapshot.value)
                     : null,
@@ -68,7 +72,8 @@ class FridgeScreen extends StatelessWidget {
                 onAddItem: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const AddItemScreen()),
                 ),
-              ),
+              );
+              },
             );
           },
         ),
@@ -94,6 +99,7 @@ class FridgeView extends StatefulWidget {
     required this.onAddItem,
     this.onTossed,
     this.waste,
+    this.conditions,
     this.now,
     this.imageFor,
   });
@@ -107,6 +113,9 @@ class FridgeView extends StatefulWidget {
 
   /// Eaten vs. thrown out lately; the card is hidden while null or empty.
   final WasteSummary? waste;
+
+  /// Fridge temperature/humidity card, shown under the summary panel.
+  final Widget? conditions;
   final ItemUpdate onUpdate;
   final VoidCallback onAddItem;
 
@@ -150,6 +159,10 @@ class _FridgeViewState extends State<FridgeView> {
         FreshTrackTopBar(hasAlerts: summary.expiringSoon > 0),
         const SizedBox(height: 16),
         FridgeSummaryPanel(items: widget.items, summary: summary, now: now),
+        if (widget.conditions != null) ...[
+          const SizedBox(height: 8),
+          widget.conditions!,
+        ],
         if (widget.waste != null && !widget.waste!.isEmpty) ...[
           const SizedBox(height: 8),
           _WasteCard(summary: widget.waste!),

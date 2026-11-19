@@ -145,6 +145,49 @@ void main() {
       expect(sink.last, isEmpty);
     });
 
+    testWidgets('signing out clears the phone\'s reminders', (tester) async {
+      final items = StreamController<List<InventoryItem>>();
+      addTearDown(items.close);
+      final sink = _FakeSink(supported: true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExpiryReminders(
+            items: items.stream,
+            reminderDays: Stream.value(3),
+            sink: sink,
+            clock: () => morning,
+            child: const SizedBox(),
+          ),
+        ),
+      );
+      items.add([item('Yogurt', '2026-09-12')]);
+      await tester.pump(const Duration(seconds: 1));
+      expect(sink.last, isNotEmpty);
+
+      // Signed out: the signed-in part of the app goes away.
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pump();
+      expect(sink.last, isEmpty);
+      expect(sink.calls, 2);
+    });
+
+    testWidgets('nothing is cleared if nothing was scheduled', (tester) async {
+      final sink = _FakeSink(supported: true);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExpiryReminders(
+            items: const Stream.empty(),
+            reminderDays: Stream.value(3),
+            sink: sink,
+            child: const SizedBox(),
+          ),
+        ),
+      );
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await tester.pump();
+      expect(sink.calls, 0);
+    });
+
     testWidgets('on the web, shows the reminder in the app once a day', (
       tester,
     ) async {
@@ -184,7 +227,11 @@ class _FakeSink implements ReminderSink {
   @override
   final bool supported;
   List<PlannedReminder> last = const [];
+  int calls = 0;
 
   @override
-  Future<void> replaceAll(List<PlannedReminder> plans) async => last = plans;
+  Future<void> replaceAll(List<PlannedReminder> plans) async {
+    calls++;
+    last = plans;
+  }
 }

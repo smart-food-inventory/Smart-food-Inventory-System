@@ -69,6 +69,11 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  assets:
+    # USDA FoodKeeper fridge storage times (public domain), see
+    # lib/utils/food_keeper.dart.
+    - assets/foodkeeper_fridge.json
+
   # Plus Jakarta Sans (SIL Open Font License, see assets/fonts/OFL.txt):
   # the typeface from the hi-fi mockups.
   fonts:
