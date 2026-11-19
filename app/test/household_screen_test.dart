@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_fridge/screens/household_screen.dart';
 import 'package:smart_fridge/services/household_service.dart';
@@ -24,9 +25,11 @@ void main() {
     required String me,
     required String household,
     List<HouseholdMember> people = const [],
+    Stream<List<HouseholdMember>>? members,
     JoinHousehold? join,
+    Size size = const Size(430, 1600),
   }) async {
-    tester.view.physicalSize = const Size(430, 1600);
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -34,7 +37,7 @@ void main() {
         home: HouseholdScreen(
           myUid: me,
           householdId: household,
-          members: Stream.value(people),
+          members: members ?? Stream.value(people),
           createInvite: () async {
             invites++;
             return 'K7RM2Q';
@@ -136,6 +139,145 @@ void main() {
     const ana = HouseholdMember(uid: 'ana', name: 'Ana', isOwner: true);
     await pump(tester, me: 'sam', household: 'ana', people: [ana, sam]);
     expect(find.byKey(const Key('household_remove_sam')), findsNothing);
+  });
+
+
+  group('redesign', () {
+    testWidgets('the copy button puts the invite code on the clipboard', (
+      tester,
+    ) async {
+      final copied = <String>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      await pump(tester, me: 'me', household: 'me', people: [owner]);
+      expect(find.byKey(const Key('household_copy_code')), findsNothing);
+      await tester.tap(find.byKey(const Key('household_make_invite')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('household_invite_panel')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('household_copy_code')));
+      await tester.pumpAndSettle();
+      expect(copied, ['K7RM2Q']);
+      expect(find.text('Code copied'), findsOneWidget);
+    });
+
+    testWidgets('the invite code is read out letter by letter', (
+      tester,
+    ) async {
+      final handle = tester.ensureSemantics();
+      await pump(tester, me: 'me', household: 'me', people: [owner]);
+      await tester.tap(find.byKey(const Key('household_make_invite')));
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Invite code K 7 R M 2 Q'), findsOneWidget);
+      handle.dispose();
+    });
+
+    testWidgets('shows a spinner while the people load', (tester) async {
+      final members = StreamController<List<HouseholdMember>>();
+      addTearDown(members.close);
+      await pump(tester, me: 'me', household: 'me', members: members.stream);
+      expect(
+        find.byKey(const Key('household_members_loading')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('says so when the people cannot be loaded', (tester) async {
+      await pump(
+        tester,
+        me: 'me',
+        household: 'me',
+        members: Stream<List<HouseholdMember>>.error(Exception('offline')),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('household_members_error')), findsOneWidget);
+    });
+
+    testWidgets('the back arrow closes the screen', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => HouseholdScreen(
+                    myUid: 'me',
+                    householdId: 'me',
+                    members: Stream.value(const [owner]),
+                    createInvite: () async => 'K7RM2Q',
+                    join: (_) async {},
+                    leave: () async {},
+                    removeMember: (_) async {},
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(find.byType(HouseholdScreen), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('household_back')));
+      await tester.pumpAndSettle();
+      expect(find.byType(HouseholdScreen), findsNothing);
+    });
+
+    testWidgets('buttons are at least 48 px tall', (tester) async {
+      await pump(tester, me: 'me', household: 'me', people: [owner, sam]);
+      await tester.tap(find.byKey(const Key('household_make_invite')));
+      await tester.pumpAndSettle();
+      for (final key in [
+        'household_make_invite',
+        'household_copy_code',
+        'household_join',
+        'household_remove_sam',
+      ]) {
+        expect(
+          tester.getSize(find.byKey(Key(key))).height,
+          greaterThanOrEqualTo(48),
+          reason: key,
+        );
+      }
+    });
+
+    testWidgets('fits a 320 px wide phone', (tester) async {
+      await pump(
+        tester,
+        me: 'me',
+        household: 'me',
+        people: [owner, sam],
+        size: const Size(320, 1600),
+      );
+      await tester.tap(find.byKey(const Key('household_make_invite')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('stays a phone-width column on the web', (tester) async {
+      await pump(
+        tester,
+        me: 'me',
+        household: 'me',
+        people: [owner],
+        size: const Size(1280, 1600),
+      );
+      expect(
+        tester.getSize(find.byKey(const Key('household_join'))).width,
+        lessThanOrEqualTo(560),
+      );
+    });
   });
 
   test('the household id decides where data lives', () {

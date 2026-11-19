@@ -166,223 +166,633 @@ class _HouseholdScreenState extends State<HouseholdScreen> {
     await _run(() => (widget.removeMember ?? _service!.removeMember)(m.uid));
   }
 
+  Future<void> _copyInvite() async {
+    final code = _invite;
+    if (code == null) return;
+    await Clipboard.setData(ClipboardData(text: code));
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Code copied')));
+  }
+
+  static const _maxContentWidth = 560.0;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Ft.scaffold,
-      appBar: AppBar(title: const Text('Household')),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            const Text(
-              'Everyone in your household sees and updates the same fridge '
-              'and shopping list on their own phone.',
-              style: TextStyle(fontSize: 16, color: Ft.inkSoft),
-            ),
-            const SizedBox(height: 20),
-            _card(
-              title: 'People',
-              child: StreamBuilder<List<HouseholdMember>>(
-                stream: _members,
-                builder: (context, snap) {
-                  final people = snap.data;
-                  if (people == null) {
-                    return const Padding(
-                      padding: EdgeInsets.all(12),
-                      child: Center(child: CircularProgressIndicator()),
-                    );
-                  }
-                  return Column(
-                    children: [
-                      for (final m in people)
-                        ListTile(
-                          key: Key('household_member_${m.uid}'),
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.person, color: Ft.green),
-                          title: Text(
-                            m.uid == widget.myUid ? '${m.name} (you)' : m.name,
-                          ),
-                          subtitle: m.isOwner
-                              ? const Text('Started this household')
-                              : null,
-                          trailing: _isOwner && !m.isOwner
-                              ? IconButton(
-                                  key: Key('household_remove_${m.uid}'),
-                                  tooltip: 'Remove ${m.name}',
-                                  icon: const Icon(
-                                    Icons.person_remove_outlined,
-                                  ),
-                                  onPressed: _busy ? null : () => _remove(m),
-                                )
-                              : null,
-                        ),
-                    ],
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 16),
-            _card(
-              title: 'Invite someone',
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Text(
-                    'Give them this code. They enter it under Household > '
-                    'Join a household. It works for 24 hours.',
-                    style: TextStyle(color: Ft.inkSoft),
-                  ),
-                  const SizedBox(height: 12),
-                  if (_invite != null) ...[
-                    Semantics(
-                      label: 'Invite code ${_invite!.split('').join(' ')}',
-                      excludeSemantics: true,
-                      child: SelectableText(
-                        formatInviteCode(_invite!),
-                        key: const Key('household_invite_code'),
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          fontSize: 34,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 4,
-                          color: Ft.ink,
-                        ),
-                      ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: _invite!));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Code copied')),
-                        );
-                      },
-                      icon: const Icon(Icons.copy),
-                      label: const Text('Copy code'),
-                    ),
-                  ],
-                  FilledButton(
-                    key: const Key('household_make_invite'),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: Ft.green,
-                      minimumSize: const Size.fromHeight(48),
-                    ),
-                    onPressed: _busy ? null : _makeInvite,
-                    child: Text(
-                      _invite == null ? 'Get an invite code' : 'Get a new code',
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            if (_isOwner)
-              _card(
-                title: 'Join a household',
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Text(
-                      'Got a code from someone? Enter it to share their '
-                      'fridge. Anything in your fridge now moves over with you.',
-                      style: TextStyle(color: Ft.inkSoft),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const Key('household_code_field'),
-                      controller: _codeField,
-                      textCapitalization: TextCapitalization.characters,
-                      autocorrect: false,
-                      enableSuggestions: false,
-                      maxLength: 7,
-                      decoration: const InputDecoration(
-                        labelText: 'Invite code',
-                        hintText: 'K7R M2Q',
-                        border: OutlineInputBorder(),
-                        counterText: '',
-                      ),
-                      onSubmitted: (_) => _join(),
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      key: const Key('household_join'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: Ft.green,
-                        minimumSize: const Size.fromHeight(48),
-                      ),
-                      onPressed: _busy ? null : _join,
-                      child: const Text('Join'),
-                    ),
-                  ],
-                ),
-              )
-            else
-              OutlinedButton.icon(
-                key: const Key('household_leave'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Ft.danger,
-                  minimumSize: const Size.fromHeight(48),
-                ),
-                onPressed: _busy ? null : _leave,
-                icon: const Icon(Icons.logout),
-                label: const Text('Leave this household'),
-              ),
-            if (_busy)
-              const Padding(
-                padding: EdgeInsets.only(top: 16),
-                child: Center(child: CircularProgressIndicator()),
-              ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: Semantics(
-                  liveRegion: true,
-                  child: Text(
-                    _error!,
-                    key: const Key('household_error'),
-                    style: const TextStyle(color: Ft.danger, fontSize: 15),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // Phone-width column on tablets and the web, like Add Item.
+            final side = box.maxWidth > _maxContentWidth + 32
+                ? (box.maxWidth - _maxContentWidth) / 2
+                : 16.0;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: EdgeInsets.fromLTRB(side, 8, side, 8),
+                  child: const _Header(
+                    eyebrow: 'SHARED FRIDGE',
+                    title: 'Household',
                   ),
                 ),
-              ),
-            if (_message != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: Text(
-                  _message!,
-                  style: const TextStyle(color: Ft.greenDark, fontSize: 15),
+                // Thin bar under the header while something is saving, so
+                // it shows no matter where the list is scrolled.
+                SizedBox(
+                  height: 3,
+                  child: _busy
+                      ? const LinearProgressIndicator(
+                          key: Key('household_busy'),
+                          semanticsLabel: 'Working',
+                          color: Ft.green,
+                          backgroundColor: Ft.greenSoft,
+                        )
+                      : null,
                 ),
-              ),
-          ],
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.fromLTRB(side, 8, side, 24),
+                    children: _buildSections(),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  Widget _card({required String title, required Widget child}) {
+  List<Widget> _buildSections() {
+    return [
+      const Text(
+        'Everyone in your household sees and updates the same fridge '
+        'and shopping list on their own phone.',
+        style: _body,
+      ),
+      const SizedBox(height: 14),
+      _SectionCard(
+        title: 'People',
+        icon: Icons.group_outlined,
+        child: StreamBuilder<List<HouseholdMember>>(
+          stream: _members,
+          builder: (context, snap) => _buildPeople(snap),
+        ),
+      ),
+      const SizedBox(height: 12),
+      _SectionCard(
+        title: 'Invite someone',
+        icon: Icons.person_add_alt_1_outlined,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Give them this code. They enter it under Household > '
+              'Join a household. It works for 24 hours.',
+              style: _body,
+            ),
+            const SizedBox(height: 14),
+            if (_invite != null) ...[
+              _InviteCodePanel(code: _invite!, onCopy: _copyInvite),
+              const SizedBox(height: 12),
+            ],
+            _primaryButton(
+              key: const Key('household_make_invite'),
+              onPressed: _busy ? null : _makeInvite,
+              icon: _invite == null ? Icons.key_outlined : Icons.refresh,
+              label: _invite == null ? 'Get an invite code' : 'Get a new code',
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      if (_isOwner) _buildJoinCard() else _buildLeaveCard(),
+      if (_error != null) ...[
+        const SizedBox(height: 12),
+        _Notice(
+          text: _error!,
+          textKey: const Key('household_error'),
+          icon: Icons.error_outline,
+          color: Ft.danger,
+          background: Ft.dangerSoft,
+        ),
+      ],
+      if (_message != null) ...[
+        const SizedBox(height: 12),
+        _Notice(
+          text: _message!,
+          textKey: const Key('household_message'),
+          icon: Icons.check_circle_outline,
+          color: Ft.greenDark,
+          background: Ft.greenSoft,
+        ),
+      ],
+    ];
+  }
+
+  Widget _buildPeople(AsyncSnapshot<List<HouseholdMember>> snap) {
+    if (snap.hasError) {
+      return const _Notice(
+        text:
+            'Could not load the people in this household. Check your '
+            'connection and try again.',
+        textKey: Key('household_members_error'),
+        icon: Icons.cloud_off_outlined,
+        color: Ft.danger,
+        background: Ft.dangerSoft,
+      );
+    }
+    final people = snap.data;
+    if (people == null) {
+      return const Padding(
+        key: Key('household_members_loading'),
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: Ft.green,
+              semanticsLabel: 'Loading people',
+            ),
+          ),
+        ),
+      );
+    }
+    if (people.isEmpty) {
+      return const Padding(
+        key: Key('household_members_empty'),
+        padding: EdgeInsets.symmetric(vertical: 8),
+        child: Text(
+          'No one has joined yet. Send someone an invite code below.',
+          style: _body,
+        ),
+      );
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < people.length; i++) ...[
+          if (i > 0) const Divider(height: 1, color: Ft.borderSoft),
+          _MemberRow(
+            key: Key('household_member_${people[i].uid}'),
+            member: people[i],
+            isMe: people[i].uid == widget.myUid,
+            showRemove: _isOwner && !people[i].isOwner,
+            onRemove: _busy ? null : () => _remove(people[i]),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildJoinCard() {
+    return _SectionCard(
+      title: 'Join a household',
+      icon: Icons.login_rounded,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Got a code from someone? Enter it to share their '
+            'fridge. Anything in your fridge now moves over with you.',
+            style: _body,
+          ),
+          const SizedBox(height: 14),
+          const ExcludeSemantics(child: Text('Invite code', style: Ft.label)),
+          const SizedBox(height: 6),
+          Semantics(
+            label: 'Invite code',
+            child: TextField(
+              key: const Key('household_code_field'),
+              controller: _codeField,
+              textCapitalization: TextCapitalization.characters,
+              autocorrect: false,
+              enableSuggestions: false,
+              maxLength: 7,
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 2,
+                color: Ft.ink,
+              ),
+              decoration: Ft.input(
+                hint: 'K7R M2Q',
+                icon: Icons.vpn_key_outlined,
+              ).copyWith(counterText: ''),
+              onSubmitted: (_) => _join(),
+            ),
+          ),
+          const SizedBox(height: 12),
+          _primaryButton(
+            key: const Key('household_join'),
+            onPressed: _busy ? null : _join,
+            icon: Icons.group_add_outlined,
+            label: 'Join',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLeaveCard() {
+    return _SectionCard(
+      title: 'Leave household',
+      icon: Icons.logout,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'The items stay with the household. You go back to your own, '
+            'empty fridge and can join again with a new code.',
+            style: _body,
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            height: 52,
+            child: OutlinedButton.icon(
+              key: const Key('household_leave'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Ft.danger,
+                backgroundColor: Ft.card,
+                side: const BorderSide(color: Ft.dangerSoft, width: 1.5),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(Ft.radiusSmall),
+                ),
+                textStyle: const TextStyle(
+                  fontFamily: Ft.fontFamily,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              onPressed: _busy ? null : _leave,
+              icon: const Icon(Icons.logout, size: 20),
+              label: const Text('Leave this household'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _primaryButton({
+    required Key key,
+    required VoidCallback? onPressed,
+    required IconData icon,
+    required String label,
+  }) {
+    return SizedBox(
+      height: 52,
+      child: ElevatedButton.icon(
+        key: key,
+        onPressed: onPressed,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Ft.green,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: Ft.green.withValues(alpha: 0.55),
+          disabledForegroundColor: Colors.white,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          ),
+          textStyle: const TextStyle(
+            fontFamily: Ft.fontFamily,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        icon: Icon(icon, size: 20),
+        label: Text(label),
+      ),
+    );
+  }
+}
+
+const _body = TextStyle(fontSize: 14, height: 1.4, color: Ft.inkSoft);
+
+/// Back arrow, eyebrow and title, the same header as the Add Item screen.
+class _Header extends StatelessWidget {
+  const _Header({required this.eyebrow, required this.title});
+
+  final String eyebrow;
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final canPop = Navigator.of(context).canPop();
+    return Row(
+      children: [
+        if (canPop) ...[
+          IconButton(
+            key: const Key('household_back'),
+            tooltip: 'Back',
+            style: IconButton.styleFrom(
+              backgroundColor: Ft.card,
+              foregroundColor: Ft.ink,
+              minimumSize: const Size(48, 48),
+              side: const BorderSide(color: Ft.borderSoft),
+            ),
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.arrow_back_rounded, size: 20),
+          ),
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(eyebrow, style: Ft.eyebrow),
+              const SizedBox(height: 2),
+              Semantics(
+                header: true,
+                child: Text(title, style: Ft.heading),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// White rounded card with a small icon and a heading.
+class _SectionCard extends StatelessWidget {
+  const _SectionCard({
+    required this.title,
+    required this.icon,
+    required this.child,
+  });
+
+  final String title;
+  final IconData icon;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Ft.card,
         borderRadius: BorderRadius.circular(Ft.radius),
+        border: Border.all(color: Ft.borderSoft),
         boxShadow: Ft.cardShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Semantics(
-            header: true,
-            child: Text(
-              title,
-              style: const TextStyle(
-                fontSize: 18,
-                fontWeight: FontWeight.w700,
-                color: Ft.ink,
+          Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: Ft.greenSoft,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 18, color: Ft.greenDark),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Semantics(
+                  header: true,
+                  child: Text(title, style: Ft.sectionTitle),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+/// One person in the People card: initial, name, and a remove button for
+/// the household's creator.
+class _MemberRow extends StatelessWidget {
+  const _MemberRow({
+    super.key,
+    required this.member,
+    required this.isMe,
+    required this.showRemove,
+    required this.onRemove,
+  });
+
+  final HouseholdMember member;
+  final bool isMe;
+  final bool showRemove;
+  final VoidCallback? onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final name = member.name.trim();
+    final initial = name.isEmpty
+        ? '?'
+        : String.fromCharCode(name.runes.first).toUpperCase();
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 60),
+      child: Row(
+        children: [
+          ExcludeSemantics(
+            child: Container(
+              width: 40,
+              height: 40,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: member.isOwner ? Ft.greenSoft : Ft.blueSoft,
+              ),
+              child: Text(
+                initial,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: member.isOwner ? Ft.greenDark : Ft.inkSoft,
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 8),
-          child,
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isMe ? '${member.name} (you)' : member.name,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: Ft.ink,
+                    ),
+                  ),
+                  if (member.isOwner) ...[
+                    const SizedBox(height: 2),
+                    const Text(
+                      'Started this household',
+                      style: TextStyle(fontSize: 12.5, color: Ft.muted),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (showRemove)
+            IconButton(
+              key: Key('household_remove_${member.uid}'),
+              tooltip: 'Remove ${member.name}',
+              style: IconButton.styleFrom(
+                foregroundColor: Ft.danger,
+                minimumSize: const Size(48, 48),
+              ),
+              icon: const Icon(Icons.person_remove_outlined, size: 22),
+              onPressed: onRemove,
+            ),
         ],
+      ),
+    );
+  }
+}
+
+/// The invite code, big and easy to read out, on the dark green panel used
+/// by the Fridge summary.
+class _InviteCodePanel extends StatelessWidget {
+  const _InviteCodePanel({required this.code, required this.onCopy});
+
+  final String code;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('household_invite_panel'),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+      decoration: BoxDecoration(
+        color: Ft.forest,
+        borderRadius: BorderRadius.circular(Ft.radius),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'INVITE CODE',
+            textAlign: TextAlign.center,
+            style: Ft.eyebrow.copyWith(color: Ft.mint),
+          ),
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, box) {
+              // Smaller on 320 px phones so "K7R M2Q" stays on one line.
+              final size = box.maxWidth < 240 ? 26.0 : 36.0;
+              return Semantics(
+                label: 'Invite code ${code.split('').join(' ')}',
+                excludeSemantics: true,
+                child: SelectableText(
+                  formatInviteCode(code),
+                  key: const Key('household_invite_code'),
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: size,
+                    height: 1.2,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: size / 8,
+                    color: Colors.white,
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Works for 24 hours',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: Color(0xCCFFFFFF),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Center(
+            child: FilledButton.icon(
+              key: const Key('household_copy_code'),
+              onPressed: onCopy,
+              style: FilledButton.styleFrom(
+                backgroundColor: Ft.mint,
+                foregroundColor: Ft.forest,
+                minimumSize: const Size(48, 48),
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                textStyle: const TextStyle(
+                  fontFamily: Ft.fontFamily,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              icon: const Icon(Icons.copy_rounded, size: 18),
+              label: const Text('Copy code'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Tinted message box with an icon, for errors and confirmations.
+class _Notice extends StatelessWidget {
+  const _Notice({
+    required this.text,
+    required this.textKey,
+    required this.icon,
+    required this.color,
+    required this.background,
+  });
+
+  final String text;
+  final Key textKey;
+  final IconData icon;
+  final Color color;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(icon, size: 18, color: color),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                text,
+                key: textKey,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
