@@ -10,8 +10,9 @@ import '../utils/item_validation.dart';
 import '../utils/waste.dart';
 import '../widgets/freshtrack_chrome.dart';
 import '../widgets/fridge_conditions.dart';
-import '../widgets/link_fridge_button.dart';
-import '../widgets/sign_out_button.dart';
+import '../widgets/fridge_summary.dart';
+import '../widgets/fullness_picker.dart';
+import '../widgets/item_parts.dart';
 import 'add_item_screen.dart';
 
 /// Inventory-Screen, built to the "Fridge Inventory" hi-fi mockup.
@@ -64,6 +65,7 @@ class FridgeScreen extends StatelessWidget {
                           historySnap.data!.snapshot.value,
                         )
                       : null,
+                  imageFor: productPhoto,
                   onEaten: (item) => finish(item, ItemOutcome.eaten),
                   onTossed: (item) => finish(item, ItemOutcome.tossed),
                   onDelete: (item) => ref.child(item.key).remove(),
@@ -101,7 +103,7 @@ class FridgeView extends StatefulWidget {
     this.waste,
     this.conditions,
     this.now,
-    this.showSignOut = true,
+    this.imageFor,
   });
 
   final List<InventoryItem> items;
@@ -114,7 +116,7 @@ class FridgeView extends StatefulWidget {
   /// Eaten vs. thrown out lately; the card is hidden while null or empty.
   final WasteSummary? waste;
 
-  /// Fridge temperature card (climate sensor); hidden while null.
+  /// Fridge temperature/humidity card, shown under the summary panel.
   final Widget? conditions;
   final ItemUpdate onUpdate;
   final VoidCallback onAddItem;
@@ -122,8 +124,9 @@ class FridgeView extends StatefulWidget {
   /// Fixed "today" for tests. Defaults to the real date.
   final DateTime? now;
 
-  /// Tests turn this off; the real button needs Firebase.
-  final bool showSignOut;
+  /// Finds a product photo for an item (packaged items with a barcode);
+  /// items show their type icon while null or when there is no photo.
+  final ItemImage? imageFor;
 
   @override
   State<FridgeView> createState() => _FridgeViewState();
@@ -154,17 +157,10 @@ class _FridgeViewState extends State<FridgeView> {
       key: const Key('fridge_list'),
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
       children: [
-        FreshTrackTopBar(
-          hasAlerts: summary.expiringSoon > 0,
-          trailing: widget.showSignOut
-              ? const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [LinkFridgeButton(), SignOutButton()],
-                )
-              : null,
-        ),
+        // Link fridge and Sign out live in the account menu (the avatar).
+        FreshTrackTopBar(hasAlerts: summary.expiringSoon > 0),
         const SizedBox(height: 16),
-        _StatsRow(summary: summary),
+        FridgeSummaryPanel(items: widget.items, summary: summary, now: now),
         if (widget.conditions != null) ...[
           const SizedBox(height: 8),
           widget.conditions!,
@@ -254,6 +250,7 @@ class _FridgeViewState extends State<FridgeView> {
     return _ItemCard(
       key: Key('item_${item.key}'),
       item: item,
+      imageFor: widget.imageFor,
       now: widget.now,
       onEaten: () => widget.onEaten(item),
       onEdit: () => _showEditSheet(item),
@@ -289,55 +286,6 @@ class _FridgeViewState extends State<FridgeView> {
       builder: (_) => _EditItemSheet(item: item),
     );
     if (changes != null) widget.onUpdate(item, changes);
-  }
-}
-
-class _StatsRow extends StatelessWidget {
-  const _StatsRow({required this.summary});
-
-  final InventorySummary summary;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Expanded(
-          child: _StatCard(
-            key: const Key('stat_total'),
-            icon: Icons.inventory_2_outlined,
-            value: '${summary.total}',
-            label: 'TOTAL ITEMS',
-            background: Colors.white,
-            foreground: Ft.ink,
-            accent: Ft.greenDark,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _StatCard(
-            key: const Key('stat_expiring'),
-            icon: Icons.warning_amber_rounded,
-            value: '${summary.expiringSoon}',
-            label: 'EXPIRING SOON',
-            background: Ft.warnSoft,
-            foreground: Ft.warn,
-            accent: Ft.warn,
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: _StatCard(
-            key: const Key('stat_fresh'),
-            icon: Icons.eco_outlined,
-            value: '${summary.freshPercent}%',
-            label: 'FRESH SCORE',
-            background: Ft.greenSoft,
-            foreground: Ft.greenDark,
-            accent: Ft.green,
-          ),
-        ),
-      ],
-    );
   }
 }
 
@@ -377,68 +325,6 @@ class _WasteCard extends StatelessWidget {
               child: Text(
                 text,
                 style: const TextStyle(color: Ft.inkSoft, fontSize: 14),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StatCard extends StatelessWidget {
-  const _StatCard({
-    super.key,
-    required this.icon,
-    required this.value,
-    required this.label,
-    required this.background,
-    required this.foreground,
-    required this.accent,
-  });
-
-  final IconData icon;
-  final String value;
-  final String label;
-  final Color background;
-  final Color foreground;
-  final Color accent;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      container: true,
-      label: '$label: $value',
-      excludeSemantics: true,
-      child: Container(
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(Ft.radius),
-          boxShadow: background == Colors.white ? Ft.cardShadow : null,
-        ),
-        child: Column(
-          children: [
-            Icon(icon, size: 18, color: accent),
-            const SizedBox(height: 4),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: foreground,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 9.5,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
-                color: foreground.withValues(alpha: 0.8),
               ),
             ),
           ],
@@ -532,38 +418,6 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-/// Colours for an item's status, from the hi-fi palette.
-({Color fg, Color bg}) _statusColors(int? days) {
-  if (days == null) return (fg: Ft.muted, bg: Ft.borderSoft);
-  if (days <= 0) return (fg: Ft.danger, bg: Ft.dangerSoft);
-  if (days <= kExpiringSoonDays) return (fg: Ft.warn, bg: Ft.warnSoft);
-  return (fg: Ft.greenDark, bg: Ft.greenSoft);
-}
-
-IconData _typeIcon(String type) {
-  switch (type) {
-    case 'produce':
-      return Icons.eco_outlined;
-    case 'leftovers':
-      return Icons.lunch_dining_outlined;
-    default:
-      return Icons.inventory_2_outlined;
-  }
-}
-
-String _typeLabel(String type) {
-  switch (type) {
-    case 'produce':
-      return 'Produce';
-    case 'leftovers':
-      return 'Leftovers';
-    case 'barcode':
-      return 'Packaged';
-    default:
-      return 'Item';
-  }
-}
-
 class _ItemCard extends StatelessWidget {
   const _ItemCard({
     super.key,
@@ -573,10 +427,12 @@ class _ItemCard extends StatelessWidget {
     required this.onAddDate,
     required this.onDelete,
     this.onTossed,
+    this.imageFor,
     this.now,
   });
 
   final InventoryItem item;
+  final ItemImage? imageFor;
   final DateTime? now;
   final VoidCallback onEaten;
   final VoidCallback onEdit;
@@ -587,137 +443,156 @@ class _ItemCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final days = item.daysLeft(now: now);
-    final colors = _statusColors(days);
+    final colors = statusColors(days);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(Ft.radius),
-        child: InkWell(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
           borderRadius: BorderRadius.circular(Ft.radius),
-          onTap: onEdit,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 12, 4, 10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(Ft.radius),
-              border: Border.all(color: Ft.borderSoft),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: colors.bg,
-                    borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          boxShadow: Ft.cardShadow,
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Ft.radius),
+            onTap: onEdit,
+            child: Padding(
+              padding: const EdgeInsets.only(
+                left: 12,
+                top: 12,
+                right: 2,
+                bottom: 12,
+              ),
+              child: Row(
+                children: [
+                  ItemThumb(
+                    key: ValueKey('thumb_${item.key}_${item.barcode}'),
+                    item: item,
+                    days: days,
+                    imageFor: imageFor,
                   ),
-                  child: Icon(_typeIcon(item.type), color: colors.fg),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Wrap(
-                        spacing: 8,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          Text(
-                            item.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w700,
-                              color: Ft.ink,
-                            ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          item.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w700,
+                            color: Ft.ink,
+                            letterSpacing: -0.2,
                           ),
-                          if (days == null)
-                            _NeedsDateBadge(
-                              key: Key('needs_date_${item.key}'),
-                              onTap: onAddDate,
-                            )
-                          else
-                            FtPill(
-                              text: expiryPillText(days),
-                              background: colors.bg,
-                              foreground: colors.fg,
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        '${_typeLabel(item.type)} · ${item.fullnessText} · ${expiryLabel(days)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: days != null && days > kExpiringSoonDays
-                              ? Ft.muted
-                              : colors.fg,
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(999),
-                        child: LinearProgressIndicator(
-                          value: item.fullnessLevel,
-                          minHeight: 4,
-                          semanticsLabel: 'Fullness: ${item.fullnessText}',
-                          backgroundColor: Ft.borderSoft,
-                          color: colors.fg,
+                        const SizedBox(height: 5),
+                        // Status first, then what it is. The status takes at
+                        // most 65% of the row, so large system fonts shorten
+                        // its text instead of overflowing.
+                        LayoutBuilder(
+                          builder: (context, box) => Row(
+                            children: [
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: box.maxWidth * 0.65,
+                                ),
+                                child: days == null
+                                    ? _NeedsDateBadge(
+                                        key: Key('needs_date_${item.key}'),
+                                        onTap: onAddDate,
+                                      )
+                                    : FtPill(
+                                        text: expiryLabel(days),
+                                        background: colors.bg,
+                                        foreground: colors.fg,
+                                      ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  [
+                                    if (days == null) expiryLabel(days),
+                                    item.fullnessText,
+                                    typeLabel(item.type),
+                                  ].join(' · '),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: Ft.muted,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(height: 8),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(999),
+                          child: LinearProgressIndicator(
+                            value: item.fullnessLevel,
+                            minHeight: 5,
+                            semanticsLabel: 'Fullness: ${item.fullnessText}',
+                            backgroundColor: Ft.borderSoft,
+                            color: colors.fg,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    key: Key('eaten_${item.key}'),
+                    onPressed: onEaten,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(48, 48),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      side: BorderSide.none,
+                      backgroundColor: Ft.greenSoft,
+                      foregroundColor: Ft.greenDark,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    child: Semantics(
+                      label: 'Mark ${item.name} as eaten',
+                      excludeSemantics: true,
+                      child: const Text(
+                        'Eaten',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    key: Key('menu_${item.key}'),
+                    tooltip: 'More options for ${item.name}',
+                    icon: const Icon(Icons.more_vert, color: Ft.muted),
+                    onSelected: (value) {
+                      if (value == 'edit') onEdit();
+                      if (value == 'tossed') onTossed?.call();
+                      if (value == 'delete') onDelete();
+                    },
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'edit', child: Text('Edit')),
+                      if (onTossed != null)
+                        PopupMenuItem(
+                          key: Key('tossed_${item.key}'),
+                          value: 'tossed',
+                          child: const Text('Threw it out'),
+                        ),
+                      const PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Delete (added by mistake)'),
                       ),
                     ],
                   ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  key: Key('eaten_${item.key}'),
-                  onPressed: onEaten,
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(48, 48),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    side: const BorderSide(color: Ft.border),
-                    foregroundColor: Ft.greenDark,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                  ),
-                  child: Semantics(
-                    label: 'Mark ${item.name} as eaten',
-                    excludeSemantics: true,
-                    child: const Text(
-                      'Eaten',
-                      style: TextStyle(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  key: Key('menu_${item.key}'),
-                  tooltip: 'More options for ${item.name}',
-                  icon: const Icon(Icons.more_vert, color: Ft.muted),
-                  onSelected: (value) {
-                    if (value == 'edit') onEdit();
-                    if (value == 'tossed') onTossed?.call();
-                    if (value == 'delete') onDelete();
-                  },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(value: 'edit', child: Text('Edit')),
-                    if (onTossed != null)
-                      PopupMenuItem(
-                        key: Key('tossed_${item.key}'),
-                        value: 'tossed',
-                        child: const Text('Threw it out'),
-                      ),
-                    const PopupMenuItem(
-                      value: 'delete',
-                      child: Text('Delete (added by mistake)'),
-                    ),
-                  ],
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -797,8 +672,6 @@ class _EmptyFridge extends StatelessWidget {
   }
 }
 
-const _fullnessOptions = ['🌕 Full', '🌔 3/4', '🌓 1/2', '🌒 1/4', '🌑 Empty'];
-
 /// Bottom sheet for correcting an item's name, fullness or date. Pops with
 /// the changed fields, or null if cancelled.
 class _EditItemSheet extends StatefulWidget {
@@ -812,9 +685,9 @@ class _EditItemSheet extends StatefulWidget {
 
 class _EditItemSheetState extends State<_EditItemSheet> {
   late final _name = TextEditingController(text: widget.item.name);
-  late String _fullness = _fullnessOptions.contains(widget.item.fullness)
+  late String _fullness = kFullnessOptions.contains(widget.item.fullness)
       ? widget.item.fullness
-      : _fullnessOptions.first;
+      : kFullnessOptions.first;
   late String _date = widget.item.expiration;
   String? _error;
 
@@ -884,19 +757,9 @@ class _EditItemSheetState extends State<_EditItemSheet> {
           const SizedBox(height: 14),
           const Text('How full is it?', style: Ft.label),
           const SizedBox(height: 6),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final option in _fullnessOptions)
-                ChoiceChip(
-                  label: Text(option),
-                  selected: option == _fullness,
-                  onSelected: (_) => setState(() => _fullness = option),
-                  showCheckmark: false,
-                  selectedColor: Ft.greenSoft,
-                ),
-            ],
+          FullnessPicker(
+            selected: _fullness,
+            onChanged: (option) => setState(() => _fullness = option),
           ),
           const SizedBox(height: 14),
           const Text('Expiration Date', style: Ft.label),

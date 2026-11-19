@@ -44,7 +44,6 @@ void main() {
           body: FridgeView(
             items: items,
             now: today,
-            showSignOut: false,
             onEaten: (_) {},
             onDelete: (_) {},
             onUpdate: (_, _) {},
@@ -99,7 +98,7 @@ void main() {
     testWidgets('stat cards read as "label: value"', (tester) async {
       final handle = tester.ensureSemantics();
       await pump(tester, [milk]);
-      expect(find.bySemanticsLabel('TOTAL ITEMS: 1'), findsOneWidget);
+      expect(find.bySemanticsLabel('Total items: 1'), findsOneWidget);
       handle.dispose();
     });
 

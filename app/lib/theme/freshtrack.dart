@@ -13,6 +13,12 @@ class Ft {
   static const green = Color(0xFF12A45C);
   static const greenDark = Color(0xFF0E7A45);
   static const greenSoft = Color(0xFFE3F1EA);
+
+  /// Deep green behind the Fridge summary: the one dark surface in the app.
+  static const forest = Color(0xFF0D3B2B);
+  static const mint = Color(0xFF86E3B0);
+  static const coral = Color(0xFFFF9383);
+  static const honey = Color(0xFFFFCB6B);
   static const ink = Color(0xFF0F172A);
   static const inkSoft = Color(0xFF475467);
   static const muted = Color(0xFF5F6B7E);
@@ -27,6 +33,9 @@ class Ft {
   static const danger = Color(0xFFB42318);
   static const dangerSoft = Color(0xFFFDE7E5);
   static const amber = Color(0xFFF59E0B);
+
+  /// The typeface from the hi-fi mockups, bundled in assets/fonts.
+  static const fontFamily = 'PlusJakartaSans';
 
   static const radius = 16.0;
   static const radiusSmall = 12.0;
@@ -97,6 +106,7 @@ ThemeData freshTrackTheme() {
 
   return ThemeData(
     useMaterial3: true,
+    fontFamily: Ft.fontFamily,
     colorScheme: scheme,
     scaffoldBackgroundColor: Ft.scaffold,
     appBarTheme: const AppBarTheme(
@@ -106,6 +116,7 @@ ThemeData freshTrackTheme() {
       scrolledUnderElevation: 0,
       centerTitle: false,
       titleTextStyle: TextStyle(
+        fontFamily: Ft.fontFamily,
         fontSize: 19,
         fontWeight: FontWeight.w800,
         color: Ft.ink,

@@ -12,6 +12,7 @@ import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/item_validation.dart';
 import '../widgets/freshtrack_chrome.dart';
+import '../widgets/fullness_picker.dart';
 import 'date_camera_screen.dart';
 import 'scan_screen.dart';
 
@@ -32,8 +33,6 @@ enum AddMode {
   final IconData icon;
   final String type;
 }
-
-const _fullnessOptions = ['🌕 Full', '🌔 3/4', '🌓 1/2', '🌒 1/4', '🌑 Empty'];
 
 const _produce = [
   'Apples',
@@ -96,7 +95,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
   bool _scanMissed = false;
 
   DateTime? _expiration;
-  String _fullness = _fullnessOptions.first;
+  String _fullness = kFullnessOptions.first;
 
   bool _readingLabel = false;
   String? _labelMessage;
@@ -338,7 +337,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _barcodeUnknown = false;
       _scanMissed = false;
       _expiration = null;
-      _fullness = _fullnessOptions.first;
+      _fullness = kFullnessOptions.first;
       _labelMessage = null;
     });
   }
@@ -417,21 +416,9 @@ class _AddItemScreenState extends State<AddItemScreen> {
                   const SizedBox(height: 16),
                   const Text('How full is it?', style: Ft.label),
                   const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final option in _fullnessOptions)
-                        ChoiceChip(
-                          label: Text(option),
-                          selected: option == _fullness,
-                          onSelected: (_) => setState(() => _fullness = option),
-                          showCheckmark: false,
-                          selectedColor: Ft.greenSoft,
-                          backgroundColor: Ft.field,
-                          side: BorderSide.none,
-                        ),
-                    ],
+                  FullnessPicker(
+                    selected: _fullness,
+                    onChanged: (option) => setState(() => _fullness = option),
                   ),
                   const SizedBox(height: 16),
                   _buildDateField(),
