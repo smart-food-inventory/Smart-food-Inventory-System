@@ -52,10 +52,7 @@ void main() {
       suggestExpiry(name: 'Mystery jar', addedAt: addedAt, keeper: keeper),
       isNull,
     );
-    expect(
-      suggestExpiry(name: '', addedAt: addedAt, keeper: keeper),
-      isNull,
-    );
+    expect(suggestExpiry(name: '', addedAt: addedAt, keeper: keeper), isNull);
   });
 
   test('the date rolls over into the next month', () {
