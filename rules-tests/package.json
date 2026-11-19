@@ -1,0 +1,14 @@
+{
+  "name": "freshtrack-rules-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tests for ../database.rules.json using the Firebase Realtime Database emulator",
+  "scripts": {
+    "test": "firebase emulators:exec --only database --project demo-freshtrack \"node --test rules.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^3.0.4",
+    "firebase": "^10.14.1",
+    "firebase-tools": "^13.29.1"
+  }
+}
