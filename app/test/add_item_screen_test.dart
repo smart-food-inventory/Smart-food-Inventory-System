@@ -255,6 +255,60 @@ void main() {
     expect(saved, isEmpty);
   });
 
+  testWidgets('quick chips set the date from today', (tester) async {
+    await open(tester);
+    await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('add_item_name')), 'Rice');
+    await tester.tap(find.byKey(const Key('add_item_quick_7d')));
+    await tester.pumpAndSettle();
+    expect(find.text('09/17/2026'), findsOneWidget);
+
+    await tapSave(tester);
+    expect(saved.single['expiration'], '2026-09-17');
+  });
+
+  testWidgets('the "No date" chip saves the item without a date', (
+    tester,
+  ) async {
+    await open(tester);
+    await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('add_item_name')), 'Soup');
+    await tester.tap(find.byKey(const Key('add_item_quick_none')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('add_item_save_no_date')), findsNothing);
+
+    await tapSave(tester);
+    expect(saved.single['expiration'], '');
+    expect(find.text('Soup added to your fridge'), findsOneWidget);
+  });
+
+  testWidgets('tabs and the save bar fit a small phone', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AddItemScreen(
+          now: today,
+          listenForDeviceScans: false,
+          onSave: (item) async => saved.add(item),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('Packaged'), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('add_mode_produce'))).height,
+      greaterThanOrEqualTo(48),
+    );
+    expect(
+      tester.getSize(find.byKey(const Key('add_item_save'))).height,
+      greaterThanOrEqualTo(48),
+    );
+  });
+
   testWidgets('#16: the no-date button goes away once a date is picked', (
     tester,
   ) async {
