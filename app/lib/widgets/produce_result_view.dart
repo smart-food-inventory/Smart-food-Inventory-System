@@ -6,8 +6,8 @@ import '../services/produce_reader.dart';
 import '../theme/freshtrack.dart';
 import 'freshtrack_chrome.dart';
 
-/// The answer cards for the produce scanner. Kept apart from the camera
-/// screen so they can be tested without any plugins.
+// The answer cards for the produce scanner. Kept apart from the camera
+// screen so they can be tested without any plugins.
 
 /// Pill colours for how the produce looks.
 ({Color fg, Color bg}) conditionColors(ProduceCondition condition) =>

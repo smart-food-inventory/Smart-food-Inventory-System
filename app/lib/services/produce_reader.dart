@@ -83,10 +83,8 @@ class ProduceResult {
     this.cached = false,
   });
 
-  /// Common name in Title Case, e.g. "Banana".
   final String name;
 
-  /// fruit, vegetable, herb or other.
   final String category;
   final ProduceCondition condition;
   final String conditionNote;
@@ -136,7 +134,6 @@ class ProduceResult {
 
 /// Why the produce check gave no answer.
 enum ProduceErrorKind {
-  /// The photo isn't fruit or vegetables.
   notProduce,
 
   /// Too dark, blurry or far away to tell.
