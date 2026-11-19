@@ -89,15 +89,10 @@ void main() {
       await tester.tap(find.byKey(const Key('login_submit_button')));
       await tester.pump();
 
-      expect(
-        find.text('Please enter both email and password'),
-        findsOneWidget,
-      );
+      expect(find.text('Please enter both email and password'), findsOneWidget);
     });
 
-    testWidgets('the eye button shows and hides the password', (
-      tester,
-    ) async {
+    testWidgets('the eye button shows and hides the password', (tester) async {
       await _pump(tester, _FakeAuth());
 
       TextField password() => tester.widget<TextField>(

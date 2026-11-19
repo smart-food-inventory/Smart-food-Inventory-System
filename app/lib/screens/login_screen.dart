@@ -226,9 +226,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           backgroundColor: Ft.card,
                           side: const BorderSide(color: Ft.border),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(
-                              Ft.radiusSmall,
-                            ),
+                            borderRadius: BorderRadius.circular(Ft.radiusSmall),
                           ),
                         ),
                       ),
