@@ -11,13 +11,7 @@ void main() {
   group('series from windows', () {
     test('temperature is in °F, humidity in %', () {
       final w = [
-        ClimateWindow(
-          start: noon,
-          avgC: 0,
-          maxC: 1,
-          minC: -1,
-          humidity: 44,
-        ),
+        ClimateWindow(start: noon, avgC: 0, maxC: 1, minC: -1, humidity: 44),
       ];
       expect(temperatureSeries(w).single.value, 32);
       expect(humiditySeries(w).single.value, 44);

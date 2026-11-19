@@ -110,7 +110,10 @@ class _FridgeClimateScreenState extends State<FridgeClimateScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _Header(conditions: assessFridge(_windows, now: now), now: now),
+          _Header(
+            conditions: assessFridge(_windows, now: now),
+            now: now,
+          ),
           const SizedBox(height: 14),
           _RangeToggle(
             range: _range,
@@ -236,12 +239,7 @@ class _Header extends StatelessWidget {
         Ft.dangerSoft,
         'Unsafe',
       ),
-      FridgeStatus.warm => (
-        Icons.thermostat,
-        Ft.warn,
-        Ft.warnSoft,
-        'Warm',
-      ),
+      FridgeStatus.warm => (Icons.thermostat, Ft.warn, Ft.warnSoft, 'Warm'),
       FridgeStatus.stale => (
         Icons.sensors_off_outlined,
         Ft.muted,

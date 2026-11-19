@@ -195,7 +195,10 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text(body, style: const TextStyle(color: Ft.inkSoft, fontSize: 13)),
+                Text(
+                  body,
+                  style: const TextStyle(color: Ft.inkSoft, fontSize: 13),
+                ),
                 for (final item in shown)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
