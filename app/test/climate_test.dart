@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_fridge/utils/climate.dart';
 
@@ -20,6 +22,7 @@ List<ClimateWindow> windows(List<double> temps, {DateTime? end}) {
 }
 
 void main() {
+  _fallbackTests();
   group('reading bme/history', () {
     test('reads System 1 records, oldest first', () {
       final w = windowsFromSnapshot({
@@ -152,5 +155,63 @@ void main() {
     expect(formatAge(const Duration(hours: 48)), '2 days ago');
     expect(formatAge(const Duration(hours: 885)), '36 days ago');
     expect(formatAge(const Duration(days: 37, hours: 5)), '37 days ago');
+  });
+}
+
+void _fallbackTests() {
+  group('withFallback', () {
+    ClimateWindow w(int minutesAgo) => ClimateWindow(
+      start: noon.subtract(Duration(minutes: minutesAgo)),
+      avgC: 4,
+      maxC: 4,
+      minC: 4,
+      humidity: 45,
+    );
+
+    test('uses the household windows when there are some', () async {
+      final primary = Stream.value([w(30)]);
+      var fallbackUsed = false;
+      final out = await withFallback(primary, () {
+        fallbackUsed = true;
+        return Stream.value([w(60)]);
+      }).first;
+      expect(out.single.start, w(30).start);
+      expect(fallbackUsed, isFalse);
+    });
+
+    test('falls back to the old path while the household is empty', () async {
+      final out = await withFallback(
+        Stream.value(<ClimateWindow>[]),
+        () => Stream.value([w(60)]),
+      ).first;
+      expect(out.single.start, w(60).start);
+    });
+
+    test('falls back when the household path cannot be read', () async {
+      final out = await withFallback(
+        Stream<List<ClimateWindow>>.error('permission-denied'),
+        () => Stream.value([w(60)]),
+      ).first;
+      expect(out.single.start, w(60).start);
+    });
+
+    test('household data takes over once it shows up', () async {
+      final primary = StreamController<List<ClimateWindow>>();
+      final fallback = StreamController<List<ClimateWindow>>();
+      final seen = <int>[];
+      final sub = withFallback(primary.stream, () => fallback.stream).listen(
+        (list) => seen.add(list.length),
+      );
+      primary.add(<ClimateWindow>[]);
+      await Future<void>.delayed(Duration.zero);
+      fallback.add([w(60)]);
+      await Future<void>.delayed(Duration.zero);
+      primary.add([w(30), w(60)]);
+      await Future<void>.delayed(Duration.zero);
+      expect(seen, [1, 2]);
+      await sub.cancel();
+      await primary.close();
+      await fallback.close();
+    });
   });
 }

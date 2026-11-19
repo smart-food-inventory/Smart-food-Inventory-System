@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
+import '../services/climate_history.dart';
 import '../theme/freshtrack.dart';
 import '../utils/climate.dart';
 import '../utils/climate_series.dart';
@@ -13,11 +13,12 @@ import '../widgets/climate_chart.dart';
 final double kFridgeSafeMaxF = celsiusToF(kFridgeSafeMaxC);
 
 /// Fridge temperature and humidity over the last 24 hours or 7 days, from
-/// System 1's 30-minute averages in `bme/history`.
+/// System 1's 30-minute averages in the household's `climate/history`.
 class FridgeClimateScreen extends StatefulWidget {
   const FridgeClimateScreen({super.key, this.windows, this.now});
 
-  /// For tests; defaults to the last week of `bme/history`.
+  /// For tests; defaults to the last week of the household's
+  /// `climate/history`.
   final Stream<List<ClimateWindow>>? windows;
   final DateTime? now;
 
@@ -39,12 +40,7 @@ class _FridgeClimateScreenState extends State<FridgeClimateScreen> {
     if (stream == null) {
       try {
         // 30-minute windows: 7 days is 336, plus a little spare.
-        stream = FirebaseDatabase.instance
-            .ref('bme/history')
-            .orderByKey()
-            .limitToLast(350)
-            .onValue
-            .map((e) => windowsFromSnapshot(e.snapshot.value));
+        stream = climateHistory(350);
       } catch (_) {
         stream = null; // No Firebase (widget tests).
       }

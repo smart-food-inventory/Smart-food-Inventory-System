@@ -1,7 +1,9 @@
 /// Fridge conditions from the climate sensor (System 2 -> System 1).
 ///
 /// System 1 averages the sensor's readings and uploads one record per
-/// window (30 minutes by default) to `bme/history/<window start, seconds>`:
+/// window (30 minutes by default) to
+/// `users/<householdId>/climate/history/<window start, seconds>` (older
+/// firmware wrote the same records to the shared `bme/history`):
 /// `{ts, t, tx, tn, h, hx, p, g, n}` = start time, average / max / min
 /// temperature in °C, average / max humidity in %, pressure, gas resistance
 /// and how many readings were averaged.
@@ -10,6 +12,8 @@
 /// below, and perishable food held above 40 °F for more than 2 hours should
 /// be thrown out. Pure Dart, so it is unit tested directly.
 library;
+
+import 'dart:async';
 
 /// 40 °F, the USDA limit for a safe fridge.
 const kFridgeSafeMaxC = 4.4;
@@ -91,6 +95,60 @@ List<ClimateWindow> windowsFromSnapshot(Object? value) {
   }
   out.sort((a, b) => a.start.compareTo(b.start));
   return out;
+}
+
+/// Windows from [primary], or from [fallback()] while [primary] has none.
+///
+/// Used so the app reads the household's own climate history and only falls
+/// back to the old shared `bme/history` until the fridge is reflashed. The
+/// fallback is only listened to while [primary] is empty (or has failed), and
+/// is dropped as soon as [primary] has data.
+Stream<List<ClimateWindow>> withFallback(
+  Stream<List<ClimateWindow>> primary,
+  Stream<List<ClimateWindow>> Function() fallback,
+) {
+  late final StreamController<List<ClimateWindow>> controller;
+  StreamSubscription<List<ClimateWindow>>? primarySub;
+  StreamSubscription<List<ClimateWindow>>? fallbackSub;
+  var primaryHasData = false;
+
+  void startFallback() {
+    if (fallbackSub != null || controller.isClosed) return;
+    fallbackSub = fallback().listen(
+      (w) {
+        if (!primaryHasData) controller.add(w);
+      },
+      onError: (Object e) {
+        if (!primaryHasData) controller.addError(e);
+      },
+    );
+  }
+
+  controller = StreamController<List<ClimateWindow>>(
+    onListen: () {
+      primarySub = primary.listen(
+        (w) {
+          if (w.isNotEmpty) {
+            primaryHasData = true;
+            fallbackSub?.cancel();
+            fallbackSub = null;
+            controller.add(w);
+          } else {
+            primaryHasData = false;
+            startFallback();
+          }
+        },
+        onError: (Object _) {
+          if (!primaryHasData) startFallback();
+        },
+      );
+    },
+    onCancel: () async {
+      await primarySub?.cancel();
+      await fallbackSub?.cancel();
+    },
+  );
+  return controller.stream;
 }
 
 enum FridgeStatus {

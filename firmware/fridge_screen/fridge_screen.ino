@@ -299,8 +299,22 @@ bool touchNow(uint16_t &x, uint16_t &y)
 }
 
 // ================================================================= UART
+// Climate windows from the main terminal ("CLIMATE:<csv>"). One slot: the
+// terminal sends the next window only after we answer CLIMATE_OK.
+#define CLIMATE_KEEP_SEC (14UL * 24UL * 3600UL)   // older windows are deleted
+String climateJson = "";               // window waiting to be saved (guarded by dataMutex)
+uint32_t climateTs = 0;                // its window start, 0 = slot empty
+volatile uint32_t climateAckTs = 0;    // saved: tell the terminal from the UI loop
+
+void queueClimate(const String &csv);
+
 void handleUART()
 {
+  if (climateAckTs) {
+    uint32_t ts = climateAckTs;
+    climateAckTs = 0;
+    MainESP32Serial.println("CLIMATE_OK:" + String((unsigned long)ts));
+  }
   while (MainESP32Serial.available()) {
     char c = MainESP32Serial.read();
     if (c == '\n' || c == '\r') {
@@ -322,6 +336,9 @@ void handleUART()
         } else if (uartMessage.startsWith("MAINIP:")) {
           lastHeartbeatReceived = millis();
           setMainIp(uartMessage.substring(7));
+        } else if (uartMessage.startsWith("CLIMATE:")) {
+          lastHeartbeatReceived = millis();
+          queueClimate(uartMessage.substring(8));
         } else if (uartMessage == "WIFI?") {
           // The main terminal has no Wi-Fi: hand it the network this screen is on.
           lastHeartbeatReceived = millis();
@@ -745,6 +762,67 @@ int readOwner(String &owner)
   return owner.length() ? 1 : 0;
 }
 
+// Takes one climate window from the terminal: ts,t,tx,tn,h,hx,p,g,n
+void queueClimate(const String &csv)
+{
+  float v[9];
+  int n = 0, from = 0;
+  while (n < 9) {
+    int c = csv.indexOf(',', from);
+    String part = (c < 0) ? csv.substring(from) : csv.substring(from, c);
+    if (!part.length()) return;
+    v[n++] = part.toFloat();
+    if (c < 0) break;
+    from = c + 1;
+  }
+  if (n != 9) return;
+  uint32_t ts = (uint32_t)strtoul(csv.c_str(), nullptr, 10);
+  if (ts < 1700000000UL) return;
+
+  char buf[160];
+  snprintf(buf, sizeof(buf),
+           "{\"ts\":%lu,\"t\":%.2f,\"tx\":%.2f,\"tn\":%.2f,\"h\":%.1f,\"hx\":%.1f,\"p\":%.1f,\"g\":%.1f,\"n\":%d}",
+           (unsigned long)ts, v[1], v[2], v[3], v[4], v[5], v[6], v[7], (int)v[8]);
+
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  if (climateTs == 0) {                // slot busy: the terminal sends it again
+    climateJson = String(buf);
+    climateTs = ts;
+  }
+  xSemaphoreGive(dataMutex);
+}
+
+// Saves the waiting window to users/<household>/climate/history. Net task only,
+// while linked. The answer goes back to the terminal from handleUART().
+void climateFlush()
+{
+  static uint32_t lastTry = 0;
+  String body;
+  uint32_t ts;
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  body = climateJson;
+  ts = climateTs;
+  xSemaphoreGive(dataMutex);
+  if (!ts) return;
+  if (lastTry && millis() - lastTry < 5000) return;
+  lastTry = millis();
+
+  String base = "/users/" + ownerUid + "/climate/history/";
+  int code = dbRequest("PUT", base + String((unsigned long)ts), body, nullptr);
+  Serial.printf("[CLIMATE] %lu -> %d\n", (unsigned long)ts, code);
+  // 401 = token expired, 408/429/5xx/negative = network or server trouble: keep it.
+  bool refused = code >= 400 && code < 500 && code != 401 && code != 408 && code != 429;
+  if (code != 200 && !refused) return;
+  if (code == 200) {
+    dbRequest("DELETE", base + String((unsigned long)(ts - CLIMATE_KEEP_SEC)), "", nullptr);
+    climateAckTs = ts;
+  }
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  climateJson = "";
+  climateTs = 0;
+  xSemaphoreGive(dataMutex);
+}
+
 // Loads users/<owner>/fridge_items. Returns HTTP code.
 int fetchItems()
 {
@@ -1159,6 +1237,9 @@ void netTask(void *)
 
     // --- items added while offline (#18) ---
     if (netState == NS_LINKED && outboxCount > 0 && outboxFlush()) lastPoll = 0;
+
+    // --- climate window from the main terminal ---
+    if (netState == NS_LINKED) climateFlush();
 
     // --- items ---
     if (netState == NS_LINKED && (lastPoll == 0 || millis() - lastPoll > POLL_MS)) {
