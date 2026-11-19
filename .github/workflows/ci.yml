@@ -81,7 +81,7 @@ jobs:
       matrix:
         include:
           - sketch: firmware/main_terminal
-            fqbn: esp32:esp32:esp32s3:PSRAM=opi
+            fqbn: esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app
             libraries: |
               - name: Arducam_Mega
           - sketch: firmware/sensor_node_bme688
