@@ -173,3 +173,11 @@ String formatDuration(Duration d) {
   if (m == 0) return '$h h';
   return '$h h $m min';
 }
+
+/// How long ago something was: "just now", "45 min ago", "3 h 20 min ago",
+/// and from two days on "37 days ago" (not "885 h").
+String formatAge(Duration age) {
+  if (age.inMinutes < 1) return 'just now';
+  if (age.inHours < 48) return '${formatDuration(age)} ago';
+  return '${age.inDays} days ago';
+}
