@@ -438,15 +438,15 @@ class _AddItemScreenState extends State<AddItemScreen> {
           const FreshTrackLogo(),
           const SizedBox(width: 10),
         ],
-        const Expanded(
+        Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('QUICK INGEST', style: Ft.eyebrow),
-              SizedBox(height: 2),
+              const Text('QUICK INGEST', style: Ft.eyebrow),
+              const SizedBox(height: 2),
               Semantics(
                 header: true,
-                child: Text('Add to Fridge', style: Ft.heading),
+                child: const Text('Add to Fridge', style: Ft.heading),
               ),
             ],
           ),

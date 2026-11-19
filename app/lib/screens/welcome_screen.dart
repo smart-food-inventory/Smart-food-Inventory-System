@@ -112,11 +112,11 @@ class _Brand extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Semantics(
+    return Semantics(
       header: true,
       label: 'FreshTrack',
       excludeSemantics: true,
-      child: Row(
+      child: const Row(
         children: [
           FreshTrackLogo(size: 40),
           SizedBox(width: 10),
@@ -158,9 +158,9 @@ class _Hero extends StatelessWidget {
             style: Ft.eyebrow.copyWith(color: Ft.mint),
           ),
           const SizedBox(height: 10),
-          const Semantics(
+          Semantics(
             header: true,
-            child: Text(
+            child: const Text(
               'Keep food fresh.\nWaste less.',
               style: TextStyle(
                 fontSize: 30,

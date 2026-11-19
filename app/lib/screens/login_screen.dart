@@ -382,9 +382,9 @@ class _LoginScreenState extends State<LoginScreen> {
                 disabledForegroundColor: Colors.white,
               ),
               child: _busy
-                  ? const Semantics(
+                  ? Semantics(
                       label: 'Please wait',
-                      child: SizedBox(
+                      child: const SizedBox(
                         width: 20,
                         height: 20,
                         child: CircularProgressIndicator(
