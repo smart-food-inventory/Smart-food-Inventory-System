@@ -39,6 +39,27 @@ devices/{deviceId}/owner: string   // householdId the fridge screen shows
 
 **Rules** (`database.rules.json`): the creator, the members, and any fridge screen linked to the household can read and write `users/{householdId}`. Nobody else can. Anyone in the household can link or unlink a fridge screen.
 
+### Fridge climate (System 2 → System 1 → app)
+
+System 2 (BME688 sensor) sends a reading to System 1 (main terminal) over ESP-NOW every few seconds; the EE team sets that rate. System 1 averages them and uploads **one record per 30-minute window** (`AVG_WINDOW_SEC` in `main_terminal.ino`), keeping up to 20 hours of windows while offline and two weeks online:
+
+```
+bme/history/{windowStart}         // seconds since epoch, start of the 30-min window
+  ts: number    // same as the key
+  t:  number    // average temperature, °C
+  tx: number    // highest temperature in the window, °C
+  tn: number    // lowest
+  h:  number    // average relative humidity, %
+  hx: number    // highest humidity
+  p:  number    // average pressure, hPa
+  g:  number    // average gas resistance, kΩ
+  n:  number    // readings averaged
+```
+
+Older records under the same path are one-minute averages; the app handles both. `bme/latest` (every raw reading) is off by default (`SEND_LIVE_READING 0`).
+
+**App** (`lib/utils/climate.dart`, `widgets/fridge_conditions.dart`): reads the last 60 windows and applies the USDA rule: a fridge should be at 40 °F (4.4 °C) or below, and perishable food held above 40 °F for more than 2 hours should be thrown out. Time above 40 °F is added up over the last 24 hours. Which items are perishable comes from the USDA FoodKeeper fridge storage table (FSIS, public domain), bundled as `app/assets/foodkeeper_fridge.json`.
+
 ## Firestore structure
 
 ```

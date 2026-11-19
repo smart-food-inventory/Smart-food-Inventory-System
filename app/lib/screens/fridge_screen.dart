@@ -9,6 +9,7 @@ import '../utils/inventory.dart';
 import '../utils/item_validation.dart';
 import '../utils/waste.dart';
 import '../widgets/freshtrack_chrome.dart';
+import '../widgets/fridge_conditions.dart';
 import '../widgets/link_fridge_button.dart';
 import '../widgets/sign_out_button.dart';
 import 'add_item_screen.dart';
@@ -53,20 +54,26 @@ class FridgeScreen extends StatelessWidget {
             }
             return StreamBuilder(
               stream: history.limitToLast(500).onValue,
-              builder: (context, historySnap) => FridgeView(
-                items: itemsFromSnapshot(snapshot.data!.snapshot.value),
-                waste: historySnap.hasData
-                    ? WasteSummary.fromHistory(historySnap.data!.snapshot.value)
-                    : null,
-                onEaten: (item) => finish(item, ItemOutcome.eaten),
-                onTossed: (item) => finish(item, ItemOutcome.tossed),
-                onDelete: (item) => ref.child(item.key).remove(),
-                onUpdate: (item, changes) =>
-                    ref.child(item.key).update(changes),
-                onAddItem: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const AddItemScreen()),
-                ),
-              ),
+              builder: (context, historySnap) {
+                final items = itemsFromSnapshot(snapshot.data!.snapshot.value);
+                return FridgeView(
+                  items: items,
+                  conditions: FridgeConditionsCard(items: items),
+                  waste: historySnap.hasData
+                      ? WasteSummary.fromHistory(
+                          historySnap.data!.snapshot.value,
+                        )
+                      : null,
+                  onEaten: (item) => finish(item, ItemOutcome.eaten),
+                  onTossed: (item) => finish(item, ItemOutcome.tossed),
+                  onDelete: (item) => ref.child(item.key).remove(),
+                  onUpdate: (item, changes) =>
+                      ref.child(item.key).update(changes),
+                  onAddItem: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AddItemScreen()),
+                  ),
+                );
+              },
             );
           },
         ),
@@ -92,6 +99,7 @@ class FridgeView extends StatefulWidget {
     required this.onAddItem,
     this.onTossed,
     this.waste,
+    this.conditions,
     this.now,
     this.showSignOut = true,
   });
@@ -105,6 +113,9 @@ class FridgeView extends StatefulWidget {
 
   /// Eaten vs. thrown out lately; the card is hidden while null or empty.
   final WasteSummary? waste;
+
+  /// Fridge temperature card (climate sensor); hidden while null.
+  final Widget? conditions;
   final ItemUpdate onUpdate;
   final VoidCallback onAddItem;
 
@@ -154,6 +165,10 @@ class _FridgeViewState extends State<FridgeView> {
         ),
         const SizedBox(height: 16),
         _StatsRow(summary: summary),
+        if (widget.conditions != null) ...[
+          const SizedBox(height: 8),
+          widget.conditions!,
+        ],
         if (widget.waste != null && !widget.waste!.isEmpty) ...[
           const SizedBox(height: 8),
           _WasteCard(summary: widget.waste!),
