@@ -87,7 +87,7 @@ void main() {
     'README: Bread with no date shows "Please select an expiration date"',
     (tester) async {
       await open(tester);
-      await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+      await tester.tap(find.byKey(const Key('add_mode_produce')));
       await tester.pumpAndSettle();
       await tester.enterText(find.byKey(const Key('add_item_name')), 'Bread');
       await tapSave(tester);
@@ -228,12 +228,13 @@ void main() {
     expect(saved.single['name'], 'Pizza');
     expect(find.byType(AddItemScreen), findsOneWidget);
     expect(find.text('ADDED THIS SESSION (1)'), findsOneWidget);
-    expect(find.text('Select a date'), findsOneWidget);
+    // Leftovers start over with cooked today and the USDA use-by date.
+    expect(find.text('09/14/2026'), findsOneWidget);
   });
 
   testWidgets('#16: an item can be saved without a date', (tester) async {
     await open(tester);
-    await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+    await tester.tap(find.byKey(const Key('add_mode_produce')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byKey(const Key('add_item_name')), 'Soup');
     await tester.tap(find.byKey(const Key('add_item_save_no_date')));
@@ -246,7 +247,7 @@ void main() {
 
   testWidgets('#16: saving without a date still needs a name', (tester) async {
     await open(tester);
-    await tester.tap(find.byKey(const Key('add_mode_leftovers')));
+    await tester.tap(find.byKey(const Key('add_mode_produce')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('add_item_save_no_date')));
     await tester.pumpAndSettle();

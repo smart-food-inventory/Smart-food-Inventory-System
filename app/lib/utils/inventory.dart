@@ -12,6 +12,7 @@ class InventoryItem {
     this.fullness = '🌕 Full',
     this.type = '',
     this.barcode = '',
+    this.image = '',
   });
 
   factory InventoryItem.fromMap(String key, Map<dynamic, dynamic> map) {
@@ -24,6 +25,7 @@ class InventoryItem {
       fullness: fullness.isEmpty ? '🌕 Full' : fullness,
       type: text('type'),
       barcode: text('barcode'),
+      image: text('image'),
     );
   }
 
@@ -38,6 +40,10 @@ class InventoryItem {
   /// "barcode", "produce" or "leftovers".
   final String type;
   final String barcode;
+
+  /// A photo stored with the item: a data URI (leftovers) or a web address.
+  /// Empty when there is none.
+  final String image;
 
   int? daysLeft({DateTime? now}) => daysUntilExpiry(expiration, now: now);
 
@@ -68,6 +74,7 @@ class InventoryItem {
     'fullness': fullness,
     'type': type,
     'barcode': barcode,
+    if (image.isNotEmpty) 'image': image,
   };
 }
 
