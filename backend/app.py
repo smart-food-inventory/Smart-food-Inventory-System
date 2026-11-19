@@ -10,7 +10,8 @@ import os
 import shutil
 import date_parser  # expiration date formats (backend/date_parser.py)
 import photo_ocr    # phone photos: find, crop, rotate the label
-import cloud_ocr     # Google Vision OCR (key: GOOGLE_VISION_API_KEY)
+import cloud_ocr     # Azure OpenAI reader + deployment fallback (see cloud_ocr.py)
+import produce       # POST /produce: fruit / vegetable photo check
 import socket
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -30,7 +31,7 @@ ESP32_URL = os.environ.get("ESP32_URL", "http://172.20.10.7/capture")       #CHA
 socket.setdefaulttimeout(5)
 
 app = Flask(__name__)
-# Optional shared token for a hosted server. When OCR_TOKEN is set, POST /ocr
+# Optional shared token for a hosted server. When OCR_TOKEN is set, POST /ocr and /produce
 # must send the same value in the X-OCR-Token header (app and ESP32 do).
 OCR_TOKEN = os.environ.get("OCR_TOKEN", "").strip()
 app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB photos at most
@@ -38,7 +39,7 @@ app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 MB photos at most
 
 @app.before_request
 def _check_ocr_token():
-    if OCR_TOKEN and request.path == "/ocr" and request.method == "POST":
+    if OCR_TOKEN and request.path in ("/ocr", "/produce") and request.method == "POST":
         if request.headers.get("X-OCR-Token", "") != OCR_TOKEN:
             return jsonify({"success": False, "message": "Missing or wrong OCR token"}), 401
 CORS(app)
@@ -535,6 +536,26 @@ def viewer_mode():
 @app.route('/health', methods=['GET'])
 def health():
     return jsonify({"status": "OK", "message": "Server is running"})
+
+@app.route('/ai/status', methods=['GET'])
+def ai_status():
+    """Which Azure deployment works. ?probe=1 pings each candidate (cached 10 min)."""
+    return jsonify(cloud_ocr.status(request.args.get('probe') == '1'))
+
+
+@app.route('/produce', methods=['POST'])
+def produce_photo():
+    """Name and storage advice for a photo of fruit, vegetables or herbs."""
+    f = request.files.get('image')
+    raw = f.read() if f is not None else request.get_data()
+    if not raw:
+        return jsonify({"ok": False, "error": "unclear", "message": "No photo was sent."}), 400
+    try:
+        return jsonify(produce.identify(raw))
+    except Exception as e:   # a real crash, not a model problem
+        print(f"[PRODUCE] crashed: {e}", flush=True)
+        return jsonify({"ok": False, "error": "unavailable", "message": "Something went wrong."}), 500
+
 
 # *********** Test ESP32 **************
 @app.route('/test-esp32', methods=['GET'])

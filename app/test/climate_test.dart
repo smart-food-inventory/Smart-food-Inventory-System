@@ -140,4 +140,17 @@ void main() {
     expect(formatDuration(const Duration(hours: 2)), '2 h');
     expect(formatDuration(const Duration(minutes: 150)), '2 h 30 min');
   });
+
+  test('formatAge', () {
+    expect(formatAge(const Duration(seconds: 20)), 'just now');
+    expect(formatAge(const Duration(minutes: 45)), '45 min ago');
+    expect(formatAge(const Duration(minutes: 150)), '2 h 30 min ago');
+    expect(
+      formatAge(const Duration(hours: 47, minutes: 59)),
+      '47 h 59 min ago',
+    );
+    expect(formatAge(const Duration(hours: 48)), '2 days ago');
+    expect(formatAge(const Duration(hours: 885)), '36 days ago');
+    expect(formatAge(const Duration(days: 37, hours: 5)), '37 days ago');
+  });
 }
