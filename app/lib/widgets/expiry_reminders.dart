@@ -45,6 +45,10 @@ class _ExpiryRemindersState extends State<ExpiryReminders> {
   Timer? _debounce;
   DateTime? _nudgedOn;
 
+  /// True once anything has been scheduled on this phone, so it can be
+  /// cleared when this household's fridge goes away (sign-out, leaving).
+  bool _scheduled = false;
+
   ReminderSink get _sink => widget.sink ?? LocalNotificationSink.instance;
   DateTime _now() => (widget.clock ?? DateTime.now)();
 
@@ -93,6 +97,7 @@ class _ExpiryRemindersState extends State<ExpiryReminders> {
         await _sink.replaceAll(
           planReminders(items, now: now, windowDays: _days),
         );
+        _scheduled = true;
       } catch (e) {
         debugPrint('Could not schedule reminders: $e');
       }
@@ -127,6 +132,14 @@ class _ExpiryRemindersState extends State<ExpiryReminders> {
 
   @override
   void dispose() {
+    // Signing out (or switching household) must not leave reminders about
+    // this fridge on the phone for whoever uses it next. A new household
+    // reschedules its own straight away.
+    if (_scheduled) {
+      _sink.replaceAll(const []).catchError((Object e) {
+        debugPrint('Could not clear reminders: $e');
+      });
+    }
     _debounce?.cancel();
     for (final s in _subs) {
       s.cancel();
