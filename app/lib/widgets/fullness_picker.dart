@@ -34,27 +34,68 @@ class FullnessPicker extends StatelessWidget {
           clipBehavior: Clip.none,
           itemCount: kFullnessOptions.length,
           separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, i) {
-            final option = kFullnessOptions[i];
-            final isSelected = option == selected;
-            return ChoiceChip(
-              key: ValueKey('fullness_$i'),
-              label: Text(option),
-              selected: isSelected,
-              onSelected: (_) => onChanged(option),
-              showCheckmark: false,
-              selectedColor: Ft.greenSoft,
-              backgroundColor: Ft.field,
-              side: isSelected
-                  ? const BorderSide(color: Ft.green, width: 1.2)
-                  : BorderSide.none,
-              labelStyle: TextStyle(
-                color: isSelected ? Ft.greenDark : Ft.inkSoft,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+          itemBuilder: (context, i) => _FullnessChip(
+            key: ValueKey('fullness_$i'),
+            label: kFullnessOptions[i],
+            selected: kFullnessOptions[i] == selected,
+            onTap: () => onChanged(kFullnessOptions[i]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small pill that is as wide as its label. The label never wraps or
+/// gets cut off, so "🌔 3/4" stays whole even on a 375 px screen.
+class _FullnessChip extends StatelessWidget {
+  const _FullnessChip({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = BorderRadius.circular(Ft.radiusSmall);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      excludeSemantics: true,
+      child: Material(
+        color: selected ? Ft.greenSoft : Ft.field,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: selected
+              ? const BorderSide(color: Ft.green, width: 1.2)
+              : BorderSide.none,
+        ),
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 40),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Center(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    color: selected ? Ft.greenDark : Ft.inkSoft,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
+                ),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            );
-          },
+            ),
+          ),
         ),
       ),
     );
