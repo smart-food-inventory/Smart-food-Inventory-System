@@ -58,21 +58,23 @@ class FridgeScreen extends StatelessWidget {
               builder: (context, historySnap) {
                 final items = itemsFromSnapshot(snapshot.data!.snapshot.value);
                 return FridgeView(
-                items: items,
-                conditions: FridgeConditionsCard(items: items),
-                waste: historySnap.hasData
-                    ? WasteSummary.fromHistory(historySnap.data!.snapshot.value)
-                    : null,
-                imageFor: productPhoto,
-                onEaten: (item) => finish(item, ItemOutcome.eaten),
-                onTossed: (item) => finish(item, ItemOutcome.tossed),
-                onDelete: (item) => ref.child(item.key).remove(),
-                onUpdate: (item, changes) =>
-                    ref.child(item.key).update(changes),
-                onAddItem: () => Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const AddItemScreen()),
-                ),
-              );
+                  items: items,
+                  conditions: FridgeConditionsCard(items: items),
+                  waste: historySnap.hasData
+                      ? WasteSummary.fromHistory(
+                          historySnap.data!.snapshot.value,
+                        )
+                      : null,
+                  imageFor: productPhoto,
+                  onEaten: (item) => finish(item, ItemOutcome.eaten),
+                  onTossed: (item) => finish(item, ItemOutcome.tossed),
+                  onDelete: (item) => ref.child(item.key).remove(),
+                  onUpdate: (item, changes) =>
+                      ref.child(item.key).update(changes),
+                  onAddItem: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const AddItemScreen()),
+                  ),
+                );
               },
             );
           },
