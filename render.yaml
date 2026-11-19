@@ -8,7 +8,15 @@ services:
     dockerContext: ./backend
     healthCheckPath: /health
     envVars:
-      - key: GOOGLE_VISION_API_KEY # optional; better reads on shiny/dot-matrix labels
+      - key: AZURE_OPENAI_ENDPOINT # https://<resource>.openai.azure.com/
+        sync: false
+      - key: AZURE_OPENAI_API_KEY
+        sync: false
+      - key: AZURE_OPENAI_DEPLOYMENT # tried first, e.g. gpt-4.1-mini
+        sync: false
+      - key: AZURE_OPENAI_FALLBACKS # optional, comma list, e.g. gpt-4o-mini,model-router
+        sync: false
+      - key: OPENAI_DAILY_LIMIT # optional, calls per day (default 100)
         sync: false
       - key: OCR_TOKEN # optional; app and ESP32 must send the same value
         sync: false
