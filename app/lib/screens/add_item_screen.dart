@@ -24,7 +24,7 @@ typedef ReadLabel = Future<LabelReadResult> Function();
 /// How the item is being added. The stored `type` values are unchanged
 /// from before the redesign.
 enum AddMode {
-  barcode('Barcode', Icons.qr_code_scanner, 'barcode'),
+  barcode('Packaged', Icons.qr_code_scanner, 'barcode'),
   produce('Produce', Icons.eco_outlined, 'produce'),
   leftovers('Leftovers', Icons.lunch_dining_outlined, 'leftovers');
 
@@ -97,6 +97,10 @@ class _AddItemScreenState extends State<AddItemScreen> {
   DateTime? _expiration;
   String _fullness = kFullnessOptions.first;
 
+  /// The "No date" chip is picked: Save stores the item without a date,
+  /// the same as the "Save without a date" link.
+  bool _noDate = false;
+
   bool _readingLabel = false;
   String? _labelMessage;
   String? _error;
@@ -150,6 +154,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
           _barcodeUnknown = name.isEmpty;
           _name.text = name;
           _expiration = null;
+          _noDate = false;
           _labelMessage = 'Scanned on the fridge device. Set the date to save.';
         });
       });
@@ -243,6 +248,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _readingLabel = false;
       if (result.date != null) {
         _expiration = result.date;
+        _noDate = false;
         _error = null;
       } else {
         _labelMessage = result.message;
@@ -265,9 +271,38 @@ class _AddItemScreenState extends State<AddItemScreen> {
     if (picked != null && mounted) {
       setState(() {
         _expiration = picked;
+        _noDate = false;
         _error = null;
       });
     }
+  }
+
+  /// Quick chips under the date box: today plus [days].
+  void _setDateIn(int days) {
+    final today = _today;
+    setState(() {
+      _expiration = DateTime(today.year, today.month, today.day + days);
+      _noDate = false;
+      _error = null;
+    });
+  }
+
+  bool _isDateIn(int days) {
+    final date = _expiration;
+    if (date == null) return false;
+    final today = _today;
+    final target = DateTime(today.year, today.month, today.day + days);
+    return date.year == target.year &&
+        date.month == target.month &&
+        date.day == target.day;
+  }
+
+  void _chooseNoDate() {
+    setState(() {
+      _noDate = true;
+      _expiration = null;
+      _error = null;
+    });
   }
 
   /// Validates and saves. Returns the saved name, or null if it did not save.
@@ -326,7 +361,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
   }
 
   Future<void> _saveAndNext() async {
-    final name = await _save();
+    final name = await _save(withoutDate: _noDate);
     if (name == null || !mounted) return;
     setState(() {
       _session.insert(0, name);
@@ -337,6 +372,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _barcodeUnknown = false;
       _scanMissed = false;
       _expiration = null;
+      _noDate = false;
       _fullness = kFullnessOptions.first;
       _labelMessage = null;
     });
@@ -348,115 +384,214 @@ class _AddItemScreenState extends State<AddItemScreen> {
 
     return Scaffold(
       backgroundColor: Ft.scaffold,
+      // The save bar handles the bottom inset itself so its white
+      // background runs to the edge of the screen.
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-          children: [
-            Row(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, box) {
+            // Phone-width column on tablets and the web.
+            final side = box.maxWidth > _maxContentWidth + 32
+                ? (box.maxWidth - _maxContentWidth) / 2
+                : 16.0;
+            return Column(
               children: [
-                if (canPop)
-                  IconButton(
-                    tooltip: 'Back',
-                    onPressed: () => Navigator.of(context).maybePop(),
-                    icon: const Icon(Icons.arrow_back, color: Ft.ink),
-                  ),
-                const FreshTrackLogo(size: 28),
-                const SizedBox(width: 8),
-                const Text(
-                  'Scan Add',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: Ft.ink,
+                Padding(
+                  padding: EdgeInsets.fromLTRB(side, 8, side, 8),
+                  child: _buildHeader(canPop),
+                ),
+                Expanded(
+                  child: ListView(
+                    padding: EdgeInsets.fromLTRB(side, 4, side, 24),
+                    children: _buildForm(),
                   ),
                 ),
-                const Spacer(),
-                const FreshTrackAvatar(),
+                _buildActions(side),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  static const _maxContentWidth = 560.0;
+
+  Widget _buildHeader(bool canPop) {
+    return Row(
+      children: [
+        if (canPop) ...[
+          IconButton(
+            key: const Key('add_item_close'),
+            tooltip: 'Close',
+            style: IconButton.styleFrom(
+              backgroundColor: Ft.card,
+              foregroundColor: Ft.ink,
+              minimumSize: const Size(48, 48),
+              side: const BorderSide(color: Ft.borderSoft),
+            ),
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.close, size: 20),
+          ),
+          const SizedBox(width: 12),
+        ] else ...[
+          const FreshTrackLogo(),
+          const SizedBox(width: 10),
+        ],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('QUICK INGEST', style: Ft.eyebrow),
+              const SizedBox(height: 2),
+              Semantics(
+                header: true,
+                child: const Text('Add to Fridge', style: Ft.heading),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<Widget> _buildForm() {
+    return [
+      _ModeTabs(selected: _mode, onSelected: _switchMode),
+      const SizedBox(height: 14),
+      _Section(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: _buildModeSection(),
+        ),
+      ),
+      const SizedBox(height: 12),
+      _Section(
+        title: 'How full is it?',
+        // Let the chips scroll to the card's edge.
+        clip: true,
+        child: FullnessPicker(
+          selected: _fullness,
+          onChanged: (option) => setState(() => _fullness = option),
+        ),
+      ),
+      const SizedBox(height: 12),
+      _buildDateField(),
+      if (_error != null) ...[
+        const SizedBox(height: 12),
+        Semantics(
+          liveRegion: true,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: Ft.dangerSoft,
+              borderRadius: BorderRadius.circular(Ft.radiusSmall),
+            ),
+            child: Row(
+              children: [
+                const Icon(Icons.error_outline, size: 17, color: Ft.danger),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _error!,
+                    key: const Key('add_item_error'),
+                    style: const TextStyle(
+                      color: Ft.danger,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
               ],
             ),
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: Ft.cardShadow,
+          ),
+        ),
+      ],
+      if (_session.isNotEmpty) ...[
+        const SizedBox(height: 18),
+        Text(
+          'ADDED THIS SESSION (${_session.length})',
+          style: Ft.eyebrow.copyWith(color: Ft.muted),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final name in _session)
+              Chip(
+                avatar: const Icon(
+                  Icons.check_circle,
+                  size: 16,
+                  color: Ft.green,
+                ),
+                label: Text(name),
+                backgroundColor: Ft.card,
+                side: const BorderSide(color: Ft.borderSoft),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('QUICK INGEST', style: Ft.eyebrow),
-                            SizedBox(height: 2),
-                            Text('Add to Fridge', style: Ft.heading),
-                          ],
-                        ),
-                      ),
-                      if (canPop)
-                        IconButton(
-                          key: const Key('add_item_close'),
-                          tooltip: 'Close',
-                          style: IconButton.styleFrom(
-                            backgroundColor: Ft.field,
-                          ),
-                          onPressed: () => Navigator.of(context).maybePop(),
-                          icon: const Icon(Icons.close, size: 20),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  _ModeTabs(selected: _mode, onSelected: _switchMode),
-                  const SizedBox(height: 14),
-                  ..._buildModeSection(),
-                  const SizedBox(height: 16),
-                  const Text('How full is it?', style: Ft.label),
-                  const SizedBox(height: 6),
-                  FullnessPicker(
-                    selected: _fullness,
-                    onChanged: (option) => setState(() => _fullness = option),
-                  ),
-                  const SizedBox(height: 16),
-                  _buildDateField(),
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    Semantics(
-                      liveRegion: true,
-                      child: Row(
-                        children: [
-                          const Icon(
-                            Icons.error_outline,
-                            size: 16,
-                            color: Ft.danger,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              _error!,
-                              key: const Key('add_item_error'),
-                              style: const TextStyle(
-                                color: Ft.danger,
-                                fontSize: 13,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+          ],
+        ),
+      ],
+    ];
+  }
+
+  /// Save bar pinned under the form so it is always in reach.
+  Widget _buildActions(double side) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: Ft.card,
+        border: Border(top: BorderSide(color: Ft.borderSoft)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+        side,
+        12,
+        side,
+        12 + MediaQuery.paddingOf(context).bottom,
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Tooltip(
+              message: 'Save this item and add another',
+              child: SizedBox(
+                height: 52,
+                child: OutlinedButton.icon(
+                  key: const Key('add_item_save_next'),
+                  onPressed: _saving ? null : _saveAndNext,
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: Ft.blueSoft,
+                    foregroundColor: Ft.ink,
+                    side: BorderSide.none,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(Ft.radiusSmall),
                     ),
-                  ],
-                ],
+                  ),
+                  icon: const Icon(Icons.add_circle_outline, size: 20),
+                  label: const Text(
+                    'Add another',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
               ),
             ),
-            const SizedBox(height: 16),
-            SizedBox(
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: SizedBox(
               height: 52,
               child: ElevatedButton.icon(
                 key: const Key('add_item_save'),
-                onPressed: _saving ? null : _saveAndClose,
+                onPressed: _saving
+                    ? null
+                    : () => _saveAndClose(withoutDate: _noDate),
+                style: ElevatedButton.styleFrom(
+                  disabledBackgroundColor: Ft.green.withValues(alpha: 0.55),
+                  disabledForegroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
                 icon: _saving
                     ? const SizedBox(
                         width: 18,
@@ -466,69 +601,17 @@ class _AddItemScreenState extends State<AddItemScreen> {
                           color: Colors.white,
                         ),
                       )
-                    : const Icon(Icons.check_circle_outline),
+                    : const Icon(Icons.check_circle_outline, size: 20),
                 label: const Text(
                   'Save',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                 ),
               ),
             ),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 48,
-              child: OutlinedButton.icon(
-                key: const Key('add_item_save_next'),
-                onPressed: _saving ? null : _saveAndNext,
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: Ft.blueSoft,
-                  foregroundColor: Ft.ink,
-                  side: BorderSide.none,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(Ft.radiusSmall),
-                  ),
-                ),
-                icon: const Icon(Icons.add_circle_outline),
-                label: const Text(
-                  'Save & Add Another',
-                  style: TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ),
-            ),
-            if (_expiration == null)
-              TextButton(
-                key: const Key('add_item_save_no_date'),
-                onPressed: _saving
-                    ? null
-                    : () => _saveAndClose(withoutDate: true),
-                child: const Text('Save without a date'),
-              ),
-            if (_session.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              Text(
-                'ADDED THIS SESSION (${_session.length})',
-                style: Ft.eyebrow.copyWith(color: Ft.muted),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final name in _session)
-                    Chip(
-                      avatar: const Icon(
-                        Icons.check_circle,
-                        size: 16,
-                        color: Ft.green,
-                      ),
-                      label: Text(name),
-                      backgroundColor: Colors.white,
-                      side: const BorderSide(color: Ft.borderSoft),
-                    ),
-                ],
-              ),
-            ],
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -588,6 +671,8 @@ class _AddItemScreenState extends State<AddItemScreen> {
         ];
       case AddMode.produce:
         return [
+          // Top of the Produce tab: other ways to add produce go here,
+          // above the name box.
           _nameField('Search fruits and vegetables'),
           const SizedBox(height: 10),
           Wrap(
@@ -616,61 +701,110 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
   }
 
+  /// Item name with the product photo (or the tab's icon) beside it.
   Widget _nameField(String hint) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        const Text('Item name', style: Ft.label),
-        const SizedBox(height: 6),
-        TextField(
-          key: const Key('add_item_name'),
-          controller: _name,
-          textCapitalization: TextCapitalization.sentences,
-          onChanged: (_) => setState(() => _error = null),
-          decoration: Ft.input(hint: hint, icon: Icons.edit_outlined),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildDateField() {
-    final canReadLabel = _mode != AddMode.produce;
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Ft.card,
-        borderRadius: BorderRadius.circular(Ft.radiusSmall),
-        border: Border.all(color: Ft.borderSoft),
-      ),
+    return MergeSemantics(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('Expiration Date', style: Ft.label),
-          const SizedBox(height: 8),
-          InkWell(
-            key: const Key('add_item_date'),
-            onTap: _pickDate,
-            borderRadius: BorderRadius.circular(Ft.radiusSmall),
-            child: InputDecorator(
-              decoration: Ft.input(icon: Icons.calendar_today_outlined),
-              child: Text(
-                _expiration == null
-                    ? 'Select a date'
-                    : displayDate(_expiration!),
-                style: TextStyle(
-                  fontSize: 15,
-                  color: _expiration == null ? Ft.muted : Ft.ink,
-                  fontWeight: _expiration == null
-                      ? FontWeight.w400
-                      : FontWeight.w600,
+          const Text('Item name', style: Ft.label),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              _ProductPhoto(url: _product?.imageUrl ?? '', icon: _mode.icon),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  key: const Key('add_item_name'),
+                  controller: _name,
+                  textCapitalization: TextCapitalization.sentences,
+                  onChanged: (_) => setState(() => _error = null),
+                  decoration: Ft.input(hint: hint, icon: Icons.edit_outlined),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static const _quickDates = [
+    (label: '3 days', days: 3),
+    (label: '1 week', days: 7),
+    (label: '2 weeks', days: 14),
+    (label: '1 month', days: 30),
+  ];
+
+  Widget _buildDateField() {
+    final canReadLabel = _mode != AddMode.produce;
+    final expiration = _expiration;
+    final String dateText;
+    if (expiration != null) {
+      dateText = displayDate(expiration);
+    } else if (_noDate) {
+      dateText = 'No date, shows as "Needs date"';
+    } else {
+      dateText = 'Select a date';
+    }
+
+    return _Section(
+      title: 'Expiration date',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Semantics(
+            button: true,
+            label: 'Expiration date',
+            child: InkWell(
+              key: const Key('add_item_date'),
+              onTap: _pickDate,
+              borderRadius: BorderRadius.circular(Ft.radiusSmall),
+              child: InputDecorator(
+                decoration: Ft.input(
+                  icon: Icons.calendar_today_outlined,
+                  suffix: const Icon(
+                    Icons.expand_more,
+                    size: 20,
+                    color: Ft.muted,
+                  ),
+                ),
+                child: Text(
+                  dateText,
+                  style: TextStyle(
+                    fontSize: 15,
+                    color: expiration == null ? Ft.muted : Ft.ink,
+                    fontWeight: expiration == null
+                        ? FontWeight.w500
+                        : FontWeight.w700,
+                  ),
                 ),
               ),
             ),
           ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            children: [
+              for (final quick in _quickDates)
+                _quickChip(
+                  key: Key('add_item_quick_${quick.days}d'),
+                  label: quick.label,
+                  selected: _isDateIn(quick.days),
+                  onSelected: () => _setDateIn(quick.days),
+                ),
+              _quickChip(
+                key: const Key('add_item_quick_none'),
+                label: 'No date',
+                selected: _noDate,
+                onSelected: _chooseNoDate,
+              ),
+            ],
+          ),
           if (canReadLabel) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             _readLabelButton(),
-            if (_labelMessage == null && _expiration == null) ...[
+            if (_labelMessage == null && expiration == null) ...[
               const SizedBox(height: 8),
               const Text(
                 'Hold the printed date close and steady, or pick it by hand.',
@@ -688,7 +822,51 @@ class _AddItemScreenState extends State<AddItemScreen> {
               background: Ft.warnSoft,
             ),
           ],
+          if (expiration == null && !_noDate) ...[
+            const SizedBox(height: 4),
+            Center(
+              child: TextButton(
+                key: const Key('add_item_save_no_date'),
+                onPressed: _saving
+                    ? null
+                    : () => _saveAndClose(withoutDate: true),
+                style: TextButton.styleFrom(
+                  foregroundColor: Ft.greenDark,
+                  minimumSize: const Size(48, 48),
+                ),
+                child: const Text(
+                  'Save without a date',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
         ],
+      ),
+    );
+  }
+
+  Widget _quickChip({
+    required Key key,
+    required String label,
+    required bool selected,
+    required VoidCallback onSelected,
+  }) {
+    return ChoiceChip(
+      key: key,
+      label: Text(label),
+      selected: selected,
+      onSelected: (_) => onSelected(),
+      showCheckmark: false,
+      selectedColor: Ft.greenSoft,
+      backgroundColor: Ft.field,
+      side: selected
+          ? const BorderSide(color: Ft.green, width: 1.2)
+          : BorderSide.none,
+      labelStyle: TextStyle(
+        color: selected ? Ft.greenDark : Ft.inkSoft,
+        fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+        fontSize: 13,
       ),
     );
   }
@@ -728,6 +906,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
   }
 }
 
+/// Segmented Packaged / Produce / Leftovers control.
 class _ModeTabs extends StatelessWidget {
   const _ModeTabs({required this.selected, required this.onSelected});
 
@@ -739,58 +918,64 @@ class _ModeTabs extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: Ft.field,
-        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        color: Ft.card,
+        borderRadius: BorderRadius.circular(Ft.radius),
+        border: Border.all(color: Ft.borderSoft),
       ),
       child: Row(
         children: [
           for (final mode in AddMode.values)
-            Expanded(
-              child: GestureDetector(
-                key: Key('add_mode_${mode.name}'),
-                onTap: () => onSelected(mode),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  padding: const EdgeInsets.symmetric(vertical: 9),
-                  decoration: BoxDecoration(
-                    color: mode == selected ? Colors.white : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                    boxShadow: mode == selected ? Ft.cardShadow : null,
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        mode.icon,
-                        size: 15,
-                        color: mode == selected ? Ft.greenDark : Ft.muted,
+            Expanded(child: _tab(mode, mode == selected)),
+        ],
+      ),
+    );
+  }
+
+  Widget _tab(AddMode mode, bool isSelected) {
+    final color = isSelected ? Colors.white : Ft.inkSoft;
+    return Semantics(
+      selected: isSelected,
+      inMutuallyExclusiveGroup: true,
+      child: Material(
+        color: isSelected ? Ft.greenDark : Colors.transparent,
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        child: InkWell(
+          key: Key('add_mode_${mode.name}'),
+          onTap: () => onSelected(mode),
+          borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(mode.icon, size: 17, color: color),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      mode.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: color,
                       ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          mode.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: mode == selected ? Ft.greenDark : Ft.muted,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+                ],
               ),
             ),
-        ],
+          ),
+        ),
       ),
     );
   }
 }
 
-/// The dark camera panel from the mockup. Tapping it opens the full-screen
-/// scanner.
+/// The dark camera panel from the mockup, in the forest green of the
+/// Fridge summary. Tapping it opens the full-screen scanner.
 class _CameraCard extends StatelessWidget {
   const _CameraCard({required this.onTap});
 
@@ -801,63 +986,69 @@ class _CameraCard extends StatelessWidget {
     return Semantics(
       button: true,
       label: 'Open the camera to scan a barcode',
-      child: GestureDetector(
-        key: const Key('add_item_open_camera'),
-        onTap: onTap,
-        child: Container(
-          height: 170,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(Ft.radius),
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF1F2A37), Color(0xFF334155)],
-            ),
-          ),
-          child: Stack(
-            children: [
-              const Positioned(
-                left: 10,
-                top: 10,
-                child: FtPill(
-                  text: 'Camera ready',
-                  icon: Icons.circle,
-                  background: Color(0x33000000),
-                  foreground: Color(0xFF6EE7B7),
+      onTap: onTap,
+      excludeSemantics: true,
+      child: Material(
+        color: Ft.forest,
+        borderRadius: BorderRadius.circular(Ft.radius),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const Key('add_item_open_camera'),
+          onTap: onTap,
+          child: SizedBox(
+            height: 160,
+            child: Stack(
+              children: [
+                const Positioned(
+                  left: 10,
+                  top: 10,
+                  child: FtPill(
+                    text: 'Camera ready',
+                    icon: Icons.circle,
+                    background: Color(0x1FFFFFFF),
+                    foreground: Ft.mint,
+                  ),
                 ),
-              ),
-              Center(
-                child: SizedBox(
-                  width: 220,
-                  height: 100,
-                  child: CustomPaint(painter: _CornerPainter()),
+                Center(
+                  child: SizedBox(
+                    width: 220,
+                    height: 96,
+                    child: CustomPaint(painter: _CornerPainter()),
+                  ),
                 ),
-              ),
-              const Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.qr_code_scanner, color: Colors.white, size: 34),
-                    SizedBox(height: 6),
-                    Text(
-                      'Tap to scan a barcode',
-                      style: TextStyle(
+                const Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.qr_code_scanner,
                         color: Colors.white,
-                        fontWeight: FontWeight.w700,
+                        size: 32,
                       ),
-                    ),
-                  ],
+                      SizedBox(height: 6),
+                      Text(
+                        'Tap to scan a barcode',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const Positioned(
-                left: 12,
-                bottom: 10,
-                child: Text(
-                  'Align the barcode inside the box',
-                  style: TextStyle(color: Colors.white70, fontSize: 11),
+                const Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 10,
+                  child: Text(
+                    'Align the barcode inside the box',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: Color(0xCCFFFFFF), fontSize: 11),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -869,7 +1060,7 @@ class _CornerPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = Ft.green
+      ..color = Ft.mint
       ..strokeWidth = 3
       ..style = PaintingStyle.stroke
       ..strokeCap = StrokeCap.round;
@@ -895,8 +1086,9 @@ class _CornerPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// What Open Food Facts returned for the scanned barcode: photo, name,
-/// brand and size, with the ingredients list a tap away.
+/// What Open Food Facts returned for the scanned barcode: name, brand and
+/// size, with the ingredients list a tap away. The photo sits next to the
+/// name box below it.
 class _ProductCard extends StatefulWidget {
   const _ProductCard({required this.barcode, required this.product});
 
@@ -931,8 +1123,6 @@ class _ProductCardState extends State<_ProductCard> {
         children: [
           Row(
             children: [
-              _ProductPhoto(url: product.imageUrl),
-              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1009,36 +1199,79 @@ class _ProductCardState extends State<_ProductCard> {
   }
 }
 
-/// Front-of-pack photo from Open Food Facts, with an icon standing in
-/// while it loads or when there is none.
+/// Front-of-pack photo from Open Food Facts, with the tab's icon standing
+/// in while it loads or when there is none.
 class _ProductPhoto extends StatelessWidget {
-  const _ProductPhoto({required this.url});
+  const _ProductPhoto({required this.url, required this.icon});
+
+  static const _size = 48.0;
 
   final String url;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) {
     final placeholder = Container(
-      width: 56,
-      height: 56,
+      width: _size,
+      height: _size,
       decoration: BoxDecoration(
         color: Ft.greenSoft,
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
       ),
-      child: const Icon(Icons.inventory_2_outlined, color: Ft.greenDark),
+      child: Icon(icon, color: Ft.greenDark, size: 22),
     );
     if (url.isEmpty) return placeholder;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(10),
+      borderRadius: BorderRadius.circular(Ft.radiusSmall),
       child: Image.network(
         url,
-        width: 56,
-        height: 56,
+        width: _size,
+        height: _size,
         fit: BoxFit.cover,
+        excludeFromSemantics: true,
         errorBuilder: (_, _, _) => placeholder,
         loadingBuilder: (_, child, progress) =>
             progress == null ? child : placeholder,
       ),
+    );
+  }
+}
+
+/// White card around one part of the form, with an optional heading.
+class _Section extends StatelessWidget {
+  const _Section({required this.child, this.title, this.clip = false});
+
+  final Widget child;
+  final String? title;
+
+  /// Clip to the card's rounded edge, for rows that scroll sideways.
+  final bool clip;
+
+  @override
+  Widget build(BuildContext context) {
+    final heading = title;
+    return Container(
+      clipBehavior: clip ? Clip.antiAlias : Clip.none,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Ft.card,
+        borderRadius: BorderRadius.circular(Ft.radius),
+        border: Border.all(color: Ft.borderSoft),
+        boxShadow: Ft.cardShadow,
+      ),
+      child: heading == null
+          ? child
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Semantics(
+                  header: true,
+                  child: Text(heading, style: Ft.sectionTitle),
+                ),
+                const SizedBox(height: 10),
+                child,
+              ],
+            ),
     );
   }
 }

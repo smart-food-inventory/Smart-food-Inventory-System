@@ -82,6 +82,31 @@ void main() {
     });
   });
 
+  group('Form', () {
+    testWidgets('README: an empty Log In asks for both boxes', (tester) async {
+      await _pump(tester, _FakeAuth());
+
+      await tester.tap(find.byKey(const Key('login_submit_button')));
+      await tester.pump();
+
+      expect(find.text('Please enter both email and password'), findsOneWidget);
+    });
+
+    testWidgets('the eye button shows and hides the password', (tester) async {
+      await _pump(tester, _FakeAuth());
+
+      TextField password() => tester.widget<TextField>(
+        find.byKey(const Key('login_password_field')),
+      );
+      expect(password().obscureText, isTrue);
+
+      await tester.tap(find.byTooltip('Show password'));
+      await tester.pump();
+      expect(password().obscureText, isFalse);
+      expect(find.byTooltip('Hide password'), findsOneWidget);
+    });
+  });
+
   group('messageForAuthCode', () {
     test('explains a blocked web address', () {
       expect(

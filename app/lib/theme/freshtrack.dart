@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 
 /// FreshTrack design tokens, shared by every screen built from the hi-fi
-/// mockups (Fridge Inventory, Scan & Add, Log In).
-///
-/// The Welcome screen keeps its own private copy of these values from #25;
-/// they match, so nothing changes visually there.
+/// mockups (Welcome, Log In, Fridge Inventory, Scan & Add, Shopping,
+/// Calendar).
 class Ft {
   Ft._();
 
