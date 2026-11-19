@@ -122,9 +122,10 @@ void main() {
       ),
     );
     final pill =
-        tester.widget<Container>(find.byKey(const Key('produce_condition')))
-            .decoration!
-        as BoxDecoration;
+        tester
+                .widget<Container>(find.byKey(const Key('produce_condition')))
+                .decoration!
+            as BoxDecoration;
     expect(pill.color, Ft.dangerSoft);
     expect(find.text('Signs of spoilage'), findsOneWidget);
     expect(find.textContaining('throw it out'), findsWidgets);
@@ -141,9 +142,7 @@ void main() {
     expect(find.byKey(const Key('produce_add')), findsOneWidget);
   });
 
-  testWidgets('a low-confidence answer asks the user to check', (
-    tester,
-  ) async {
+  testWidgets('a low-confidence answer asks the user to check', (tester) async {
     await show(
       tester,
       const ProduceResult(name: 'Apple', confidence: 0.4, useWithinDays: 7),
@@ -157,9 +156,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('adding shows a spinner and disables the button', (
-    tester,
-  ) async {
+  testWidgets('adding shows a spinner and disables the button', (tester) async {
     tester.view.physicalSize = const Size(430, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -220,9 +217,7 @@ void main() {
       expect(find.byKey(const Key('produce_add_by_hand')), findsOneWidget);
     });
 
-    testWidgets('offline: offers to try the same photo again', (
-      tester,
-    ) async {
+    testWidgets('offline: offers to try the same photo again', (tester) async {
       var tries = 0;
       await showError(
         tester,

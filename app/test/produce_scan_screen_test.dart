@@ -74,9 +74,8 @@ void main() {
             body: Center(
               child: ElevatedButton(
                 onPressed: () async {
-                  popped = await Navigator.of(context).push<String>(
-                    MaterialPageRoute(builder: (_) => screen),
-                  );
+                  popped = await Navigator.of(context)
+                      .push<String>(MaterialPageRoute(builder: (_) => screen));
                 },
                 child: const Text('Add-Screen'),
               ),
@@ -158,8 +157,7 @@ void main() {
   ) async {
     await open(
       tester,
-      answer: () async =>
-          throw const ProduceError(ProduceErrorKind.offline),
+      answer: () async => throw const ProduceError(ProduceErrorKind.offline),
     );
     await tapKey(tester, 'produce_pick_photo');
     expect(picks, [ImageSource.gallery]);

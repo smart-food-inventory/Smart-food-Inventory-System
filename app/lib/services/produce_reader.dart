@@ -251,10 +251,7 @@ ProduceResult parseProduceResponse(String body) {
   if (data['ok'] != true) {
     // A reply without "ok" at all is not from the produce endpoint.
     if (!data.containsKey('ok') && !data.containsKey('error')) {
-      throw ProduceError(
-        ProduceErrorKind.badResponse,
-        _text(data['message']),
-      );
+      throw ProduceError(ProduceErrorKind.badResponse, _text(data['message']));
     }
     throw ProduceError(_errorKind(data['error']), _text(data['message']));
   }

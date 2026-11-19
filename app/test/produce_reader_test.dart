@@ -30,9 +30,8 @@ const banana = '''
 }
 ''';
 
-Matcher throwsProduceError(ProduceErrorKind kind) => throwsA(
-  isA<ProduceError>().having((e) => e.kind, 'kind', kind),
-);
+Matcher throwsProduceError(ProduceErrorKind kind) =>
+    throwsA(isA<ProduceError>().having((e) => e.kind, 'kind', kind));
 
 void main() {
   group('parseProduceResponse', () {

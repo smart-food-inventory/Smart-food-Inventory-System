@@ -536,10 +536,7 @@ class _StorageTile extends StatelessWidget {
             ),
             if (best) ...[
               const SizedBox(height: 4),
-              Text(
-                'BEST',
-                style: Ft.eyebrow.copyWith(fontSize: 9.5),
-              ),
+              Text('BEST', style: Ft.eyebrow.copyWith(fontSize: 9.5)),
             ],
           ],
         ),
@@ -694,11 +691,7 @@ class ProduceErrorView extends StatelessWidget {
         Ft.warn,
         Ft.warnSoft,
       ),
-      ProduceErrorKind.unclear => (
-        Icons.blur_on,
-        Ft.warn,
-        Ft.warnSoft,
-      ),
+      ProduceErrorKind.unclear => (Icons.blur_on, Ft.warn, Ft.warnSoft),
       ProduceErrorKind.limit => (
         Icons.hourglass_empty,
         Ft.inkSoft,
