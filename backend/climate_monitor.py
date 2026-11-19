@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Smart Fridge brain: climate analysis, door/power/food-safety alerts,
 # vegetable-drawer expiry alerts, hourly rollups, 5-day retention.
-import time, datetime, statistics, traceback
+import os, sys, time, datetime, statistics, traceback
 from collections import deque
 
 import firebase_admin
@@ -10,6 +10,10 @@ from firebase_admin import credentials, db
 # ===================== CONFIG =====================
 DB_URL      = "https://fridgeinventory-7a9b0-default-rtdb.firebaseio.com"
 SERVICE_KEY = "serviceAccountKeyFirebase.json"
+# The household (users/<householdId>) this monitor watches. It is the uid of the
+# account that owns the fridge in the app. Set it before starting:
+#   FRIDGE_HOUSEHOLD=<uid> python3 climate_monitor.py
+HOUSEHOLD   = os.environ.get("FRIDGE_HOUSEHOLD", "").strip()
 
 RETENTION_SEC    = 5 * 24 * 3600
 POLL_SEC         = 10
@@ -46,6 +50,10 @@ above_since = None
 below_since = None
 alerts_cache = {}
 
+def home(path=""):
+    """Path inside the household, e.g. home("/fridge_items")."""
+    return f"/users/{HOUSEHOLD}{path}"
+
 def now_ts():
     return int(time.time())
 
@@ -69,18 +77,18 @@ def set_alert(key, severity, msg, **extra):
     rec = {"severity": severity, "msg": msg, "type": key.split("_")[0],
            "since": old["since"] if old else now, "ts": now}
     rec.update(extra)
-    db.reference(f"/alerts/{key}").set(rec)
+    db.reference(home(f"/monitor/alerts/{key}")).set(rec)
     alerts_cache[key] = dict(rec, _w=now)
     print(f"[ALERT:{severity}] {msg}")
 
 def clear_alert(key):
     if key in alerts_cache:
-        db.reference(f"/alerts/{key}").delete()
+        db.reference(home(f"/monitor/alerts/{key}")).delete()
         del alerts_cache[key]
 
 def event(kind, msg):
     ts = now_ts()
-    db.reference(f"/events/{ts}_{kind}").set({"kind": kind, "msg": msg, "ts": ts})
+    db.reference(home(f"/monitor/events/{ts}_{kind}")).set({"kind": kind, "msg": msg, "ts": ts})
     print(f"[EVENT] {kind}: {msg}")
 
 # ===================== DATA IN =====================
@@ -233,7 +241,7 @@ def shelf_guess(item):
     return None
 
 def check_items():
-    items = db.reference("/fridge_items").get()
+    items = db.reference(home("/fridge_items")).get()
     today = datetime.date.today()
     desired = {}
     if isinstance(items, dict):
@@ -301,7 +309,7 @@ def rollup_hourly():
 
 def prune():
     cutoff = str(now_ts() - RETENTION_SEC)
-    for path in ("/bme/history", "/bme/hourly", "/events"):
+    for path in ("/bme/history", "/bme/hourly", home("/monitor/events")):
         ref = db.reference(path)
         while True:
             old = ref.order_by_key().end_at(cutoff).limit_to_first(500).get()
@@ -314,7 +322,7 @@ def prune():
 def write_status():
     now = now_ts()
     age = now - last_latest_ts if last_latest_ts else None
-    db.reference("/status").set({
+    db.reference(home("/monitor/status")).set({
         "ts": now,
         "sensor": "offline" if (age is None or age > OFFLINE_SEC) else "online",
         "door": door["state"],
@@ -325,8 +333,10 @@ def write_status():
 
 # ===================== MAIN =====================
 def main():
+    if not HOUSEHOLD:
+        sys.exit("Set FRIDGE_HOUSEHOLD to the household id (the owner's uid) first.")
     firebase_admin.initialize_app(credentials.Certificate(SERVICE_KEY), {"databaseURL": DB_URL})
-    db.reference("/alerts").delete()          # clean slate; alerts are rebuilt from live data
+    db.reference(home("/monitor/alerts")).delete()          # clean slate; alerts are rebuilt from live data
     safe(seed)
     t_items = t_hourly = t_prune = t_status = 0
     print("Climate monitor running")
