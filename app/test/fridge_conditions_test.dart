@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:smart_fridge/utils/climate.dart';
 import 'package:smart_fridge/utils/food_keeper.dart';
+import 'package:smart_fridge/screens/fridge_climate_screen.dart';
 import 'package:smart_fridge/utils/inventory.dart';
 import 'package:smart_fridge/widgets/fridge_conditions.dart';
 
@@ -36,7 +37,11 @@ const items = [
   InventoryItem(key: 'c', name: 'Pizza', expiration: '', type: 'leftovers'),
 ];
 
-Future<void> pump(WidgetTester tester, List<ClimateWindow> w) async {
+Future<void> pump(
+  WidgetTester tester,
+  List<ClimateWindow> w, {
+  VoidCallback? onTap,
+}) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -45,6 +50,7 @@ Future<void> pump(WidgetTester tester, List<ClimateWindow> w) async {
           windows: Stream.value(w),
           foodKeeper: keeper,
           now: noon,
+          onTap: onTap,
         ),
       ),
     ),
@@ -84,5 +90,27 @@ void main() {
   testWidgets('sensor offline', (tester) async {
     await pump(tester, [at(200, 3)]);
     expect(find.textContaining('last reported 3 h 20 min ago'), findsOneWidget);
+  });
+
+  testWidgets('long ages are in days, not hours', (tester) async {
+    await pump(tester, [at(37 * 24 * 60, 3)]);
+    expect(find.textContaining('last reported 37 days ago'), findsOneWidget);
+    expect(find.textContaining(' h '), findsNothing);
+  });
+
+  testWidgets('tapping the card calls onTap', (tester) async {
+    var taps = 0;
+    await pump(tester, [at(10, 3)], onTap: () => taps++);
+    await tester.tap(find.byKey(const Key('fridge_conditions')));
+    expect(taps, 1);
+  });
+
+  testWidgets('tapping the card opens the climate graphs', (tester) async {
+    await pump(tester, [at(40, 3), at(10, 3.3)]);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+    await tester.tap(find.byKey(const Key('fridge_conditions')));
+    await tester.pumpAndSettle();
+    expect(find.byType(FridgeClimateScreen), findsOneWidget);
+    expect(find.byKey(const Key('temp_stats')), findsOneWidget);
   });
 }

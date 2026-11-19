@@ -4,6 +4,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
+import '../screens/fridge_climate_screen.dart';
 import '../theme/freshtrack.dart';
 import '../utils/climate.dart';
 import '../utils/food_keeper.dart';
@@ -28,6 +29,7 @@ class FridgeConditionsCard extends StatefulWidget {
     this.windows,
     this.foodKeeper,
     this.now,
+    this.onTap,
   });
 
   final List<InventoryItem> items;
@@ -36,6 +38,9 @@ class FridgeConditionsCard extends StatefulWidget {
   final Stream<List<ClimateWindow>>? windows;
   final FoodKeeper? foodKeeper;
   final DateTime? now;
+
+  /// Called when the card is tapped. Defaults to opening the climate graphs.
+  final VoidCallback? onTap;
 
   @override
   State<FridgeConditionsCard> createState() => _FridgeConditionsCardState();
@@ -81,6 +86,19 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
     super.dispose();
   }
 
+  void _openGraphs() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FridgeClimateScreen(
+          // A test stream can only be listened to once, so hand over what
+          // the card already has.
+          windows: widget.windows == null ? null : Stream.value(_windows),
+          now: widget.now,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = widget.now ?? DateTime.now();
@@ -93,9 +111,7 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
     final temp = '${latest.avgF.round()}°F';
     final humidity = '${latest.humidity.round()}% humidity';
     final ago = now.difference(latest.start);
-    final updated = ago.inMinutes < 1
-        ? 'just now'
-        : '${formatDuration(ago)} ago';
+    final updated = formatAge(ago);
 
     final keeper = _keeper ?? const FoodKeeper([]);
     final atRisk = c.status == FridgeStatus.unsafe
@@ -145,58 +161,68 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
     final shown = atRisk.take(5).toList();
     return Semantics(
       container: true,
+      button: true,
       label: '$title. $body ${shown.map((i) => i.name).join(', ')}',
+      hint: 'Shows temperature and humidity graphs',
       excludeSemantics: true,
-      child: Container(
+      child: Material(
         key: const Key('fridge_conditions'),
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: BorderRadius.circular(Ft.radiusSmall),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+        color: background,
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: widget.onTap ?? _openGraphs,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(icon, size: 20, color: color),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: TextStyle(
-                      color: color,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
+                Row(
+                  children: [
+                    Icon(icon, size: 20, color: color),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: TextStyle(
+                          color: color,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Icon(Icons.chevron_right, size: 20, color: color),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  body,
+                  style: const TextStyle(color: Ft.inkSoft, fontSize: 13),
+                ),
+                for (final item in shown)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '• ${item.name}',
+                      key: ValueKey('at_risk_${item.key}'),
+                      style: const TextStyle(
+                        color: Ft.ink,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
+                if (atRisk.length > shown.length)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      '+${atRisk.length - shown.length} more',
+                      style: const TextStyle(color: Ft.muted, fontSize: 13),
+                    ),
+                  ),
               ],
             ),
-            const SizedBox(height: 6),
-            Text(body, style: const TextStyle(color: Ft.inkSoft, fontSize: 13)),
-            for (final item in shown)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '• ${item.name}',
-                  key: ValueKey('at_risk_${item.key}'),
-                  style: const TextStyle(
-                    color: Ft.ink,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            if (atRisk.length > shown.length)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '+${atRisk.length - shown.length} more',
-                  style: const TextStyle(color: Ft.muted, fontSize: 13),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );
