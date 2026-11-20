@@ -688,6 +688,7 @@ class _InviteCodePanel extends StatelessWidget {
               // Smaller on 320 px phones so "K7R M2Q" stays on one line.
               final size = box.maxWidth < 240 ? 26.0 : 36.0;
               return Semantics(
+                container: true,
                 label: 'Invite code ${code.split('').join(' ')}',
                 excludeSemantics: true,
                 child: SelectableText(

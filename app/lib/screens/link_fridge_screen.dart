@@ -390,6 +390,7 @@ class _Step extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Semantics(
+      container: true,
       label: 'Step $number. $text',
       excludeSemantics: true,
       child: IntrinsicHeight(
