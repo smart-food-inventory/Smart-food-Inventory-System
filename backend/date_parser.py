@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-# ------------------------------------------------------------------ words
+# ---- words
 MONTHS = {
     'JAN': 1, 'ENE': 1, 'FEB': 2, 'MAR': 3, 'APR': 4, 'ABR': 4, 'AVR': 4,
     'MAY': 5, 'JUN': 6, 'JUL': 7, 'AUG': 8, 'AGO': 8, 'SEP': 9, 'SET': 9,
@@ -61,7 +61,7 @@ MFG_RE = _word_re(MFG_WORDS)
 # How far before a date (in characters) a keyword still counts as its label.
 KEYWORD_WINDOW = 30
 
-# ------------------------------------------------------------- OCR cleanup
+# ---- OCR cleanup
 OCR_FIXES = {'O': '0', 'Q': '0', 'I': '1', 'L': '1', '|': '1',
              'B': '8', 'S': '5', 'G': '6', 'Z': '2'}
 
@@ -99,7 +99,7 @@ MONTH_OCR_FIXES = {'0CT': 'OCT', 'N0V': 'NOV', '5EP': 'SEP', 'AU6': 'AUG',
                    'JU1': 'JUL', 'A6O': 'AGO', 'A60': 'AGO'}
 
 
-# ---------------------------------------------------------------- results
+# ---- results
 @dataclass
 class DateMatch:
     iso: str            # YYYY-MM-DD
@@ -115,7 +115,7 @@ FORMAT_RANK = {
     'month_year': 20, 'compact6': 10, 'julian': 0,
 }
 
-# --------------------------------------------------------------- helpers
+# ---- helpers
 
 
 def _year(y: str) -> int:
@@ -167,7 +167,7 @@ def _day_month(a: int, b: int):
     return a, b, (a <= 12 and b <= 12 and a != b)
 
 
-# ---------------------------------------------------------------- patterns
+# ---- patterns
 SEP = r'\s*[\/\-\.]\s*'
 NB = r'(?<![\d\/\-\.])'      # not preceded by a digit or separator
 NA = r'(?![\d\/\-\.]?\d)'    # not followed by more date digits
@@ -272,7 +272,7 @@ def _label_for(text: str, start: int, prev_end: int) -> str | None:
     return best[1] if best else None
 
 
-# ------------------------------------------------------------- public API
+# ---- public API
 
 
 def find_all_dates(text: str, today: date | None = None) -> list[DateMatch]:
@@ -324,7 +324,7 @@ def only_manufacture_date(text: str, today: date | None = None) -> bool:
     return bool(dates) and all(d.kind == 'MFG' for d in dates)
 
 
-# ----------------------------------------- drop-in replacements for app.py
+# ---- drop-in replacements for app.py
 
 
 def extract_date(text: str) -> str | None:

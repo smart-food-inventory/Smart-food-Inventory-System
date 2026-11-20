@@ -5,6 +5,7 @@ import '../services/offline_sync.dart';
 import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
+import '../utils/food_keeper.dart';
 import '../utils/inventory.dart';
 import '../utils/item_validation.dart';
 import '../utils/waste.dart';
@@ -13,6 +14,7 @@ import '../widgets/fridge_conditions.dart';
 import '../widgets/fridge_summary.dart';
 import '../widgets/fullness_picker.dart';
 import '../widgets/item_parts.dart';
+import '../widgets/usda_hint.dart';
 import 'add_item_screen.dart';
 
 /// Inventory-Screen, built to the "Fridge Inventory" hi-fi mockup.
@@ -57,22 +59,26 @@ class FridgeScreen extends StatelessWidget {
               stream: history.limitToLast(500).onValue,
               builder: (context, historySnap) {
                 final items = itemsFromSnapshot(snapshot.data!.snapshot.value);
-                return FridgeView(
-                  items: items,
-                  conditions: FridgeConditionsCard(items: items),
-                  waste: historySnap.hasData
-                      ? WasteSummary.fromHistory(
-                          historySnap.data!.snapshot.value,
-                        )
-                      : null,
-                  imageFor: productPhoto,
-                  onEaten: (item) => finish(item, ItemOutcome.eaten),
-                  onTossed: (item) => finish(item, ItemOutcome.tossed),
-                  onDelete: (item) => ref.child(item.key).remove(),
-                  onUpdate: (item, changes) =>
-                      ref.child(item.key).update(changes),
-                  onAddItem: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const AddItemScreen()),
+                return FutureBuilder<FoodKeeper>(
+                  future: loadFoodKeeper(),
+                  builder: (context, keeperSnap) => FridgeView(
+                    items: items,
+                    foodKeeper: keeperSnap.data,
+                    conditions: FridgeConditionsCard(items: items),
+                    waste: historySnap.hasData
+                        ? WasteSummary.fromHistory(
+                            historySnap.data!.snapshot.value,
+                          )
+                        : null,
+                    imageFor: productPhoto,
+                    onEaten: (item) => finish(item, ItemOutcome.eaten),
+                    onTossed: (item) => finish(item, ItemOutcome.tossed),
+                    onDelete: (item) => ref.child(item.key).remove(),
+                    onUpdate: (item, changes) =>
+                        ref.child(item.key).update(changes),
+                    onAddItem: () => Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const AddItemScreen()),
+                    ),
                   ),
                 );
               },
@@ -102,6 +108,7 @@ class FridgeView extends StatefulWidget {
     this.onTossed,
     this.waste,
     this.conditions,
+    this.foodKeeper,
     this.now,
     this.imageFor,
   });
@@ -120,6 +127,10 @@ class FridgeView extends StatefulWidget {
   final Widget? conditions;
   final ItemUpdate onUpdate;
   final VoidCallback onAddItem;
+
+  /// USDA FoodKeeper times for the "Keeps ... (USDA)" line; none shown
+  /// while null.
+  final FoodKeeper? foodKeeper;
 
   /// Fixed "today" for tests. Defaults to the real date.
   final DateTime? now;
@@ -251,7 +262,9 @@ class _FridgeViewState extends State<FridgeView> {
       key: Key('item_${item.key}'),
       item: item,
       imageFor: widget.imageFor,
+      foodKeeper: widget.foodKeeper,
       now: widget.now,
+      onUseDate: (date) => widget.onUpdate(item, {'expiration': isoDate(date)}),
       onEaten: () => widget.onEaten(item),
       onEdit: () => _showEditSheet(item),
       onAddDate: () => _addDate(item),
@@ -426,12 +439,16 @@ class _ItemCard extends StatelessWidget {
     required this.onEdit,
     required this.onAddDate,
     required this.onDelete,
+    required this.onUseDate,
     this.onTossed,
     this.imageFor,
+    this.foodKeeper,
     this.now,
   });
 
   final InventoryItem item;
+  final FoodKeeper? foodKeeper;
+  final ValueChanged<DateTime> onUseDate;
   final ItemImage? imageFor;
   final DateTime? now;
   final VoidCallback onEaten;
@@ -531,6 +548,13 @@ class _ItemCard extends StatelessWidget {
                             ],
                           ),
                         ),
+                        if (foodKeeper != null)
+                          UsdaHint(
+                            item: item,
+                            keeper: foodKeeper!,
+                            now: now,
+                            onUseDate: onUseDate,
+                          ),
                         const SizedBox(height: 8),
                         ClipRRect(
                           borderRadius: BorderRadius.circular(999),

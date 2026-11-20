@@ -1,5 +1,3 @@
-#Last final attempt
-
 import urllib.request
 import cv2
 import numpy as np
@@ -19,7 +17,7 @@ from flask import Flask, jsonify, request
 from flask_cors import CORS
 
 
-# ************ Configuration ***********
+# Config
 # Tesseract: $TESSERACT_CMD, else whatever is on PATH (Linux/Codespace),
 # else the default Windows install location.
 pytesseract.pytesseract.tesseract_cmd = (
@@ -27,7 +25,7 @@ pytesseract.pytesseract.tesseract_cmd = (
     or shutil.which("tesseract")
     or r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 )
-ESP32_URL = os.environ.get("ESP32_URL", "http://172.20.10.7/capture")       #CHANGE BASED ON WHAT ARDUINO SENDS OUT
+ESP32_URL = os.environ.get("ESP32_URL", "http://172.20.10.7/capture")       # change when the ESP32 gets a new IP
 socket.setdefaulttimeout(5)
 
 app = Flask(__name__)
@@ -44,26 +42,26 @@ def _check_ocr_token():
             return jsonify({"success": False, "message": "Missing or wrong OCR token"}), 401
 CORS(app)
 
-# ********** Settings, important ***************
+# Settings
 SCALE            = 0.4
 CAPTURE_DELAY    = 0.3       # brief settle before first grab
 BURST_COUNT      = 6         # max attempts before giving up
 BURST_DELAY      = 0.10      # gap between grabs
 MIN_TEXT_LEN     = 4
-CONFIDENCE_THRESHOLD  = 2    # minimum hits to accept a date at end of burst !!!
-EARLY_EXIT_HITS       = 6    # stop immediately once a date is seen this many times !!
+CONFIDENCE_THRESHOLD  = 2    # hits needed to accept a date at the end of a burst
+EARLY_EXIT_HITS       = 6    # stop early once one date shows up this many times
 
-# ********** Debug window **************
+# Debug window
 # Set SHOW_DEBUG_WINDOW=0 where there is no screen (Codespace, server).
 SHOW_DEBUG_WINDOW = os.environ.get("SHOW_DEBUG_WINDOW", "1") == "1"
 
-# ************ ROI Window(adjustable..seperate code found perfect settings! )******
+# ROI box as fractions of the frame (tuned with a separate script)
 ROI_LEFT_PERCENT   = 0.33000000000000007
 ROI_TOP_PERCENT    = 0.04999999999999999
 ROI_WIDTH_PERCENT  = 0.45999999999999996
 ROI_HEIGHT_PERCENT = 0.6400000000000001
 
-# *********** OCR character correction possible conditions *************
+# Letters Tesseract often reads in place of digits
 OCR_FIXES = {
     'O': '0', 'o': '0',
     'I': '1', 'l': '1',
@@ -82,7 +80,7 @@ def fix_ocr_chars(text):
         return tok
     return ' '.join(_fix(t) for t in text.split())
 
-# *********** Date normalization **********
+# Date normalization
 MONTH_MAP = {
     'JAN': '01', 'FEB': '02', 'MAR': '03', 'APR': '04',
     'MAY': '05', 'JUN': '06', 'JUL': '07', 'AUG': '08',
@@ -96,11 +94,10 @@ def normalize_date(date_str):
 
     s = date_str.upper().strip()
 
-    # Replace separators with spaces
     s_sp = re.sub(r'[/\-\.]', ' ', s).strip()
     parts = s_sp.split()
 
-    # ------------ "ISO" FORMAT: YYYY MM DD ------------------
+    # YYYY MM DD
     m = re.match(r'^(\d{4})\s(\d{1,2})\s(\d{1,2})$', s_sp)
     if m:
         year  = int(m.group(1))
@@ -111,7 +108,7 @@ def normalize_date(date_str):
             return f"{year:04d}-{month:02d}-{day:02d}"
 
 
-    # ************** MONTH NAME FORMATS *****************
+    # month names
     month_idx = next((i for i, p in enumerate(parts) if p[:3] in MONTH_MAP), None)
 
     if month_idx is not None:
@@ -121,7 +118,6 @@ def normalize_date(date_str):
         if len(others) == 2:
             a, b = others
 
-            # determining year
             if len(a) == 4:
                 year = int(a)
                 day = int(b)
@@ -129,7 +125,7 @@ def normalize_date(date_str):
                 year = int(b)
                 day = int(a)
             else:
-                # 2-digit year condition
+                # 2-digit year: if the second number is too big to be a day, it is the year
                 if int(b) > 31:
                     year = int("20" + b)
                     day = int(a)
@@ -143,7 +139,7 @@ def normalize_date(date_str):
         # Reject incomplete dates like (MAY 2026?)
         return None
 
-    # PURE NUMERIC DATES
+    # all-number dates
     nums = re.findall(r'\d+', s)
 
     if len(nums) >= 3:
@@ -177,7 +173,6 @@ def normalize_date(date_str):
                 month = int(a)
                 day = int(b)
 
-        # Validate
         if (
             1 <= month <= 12 and
             1 <= day <= 31 and
@@ -185,12 +180,12 @@ def normalize_date(date_str):
         ):
             return f"{year:04d}-{month:02d}-{day:02d}"
 
-    # REJECT PARTIAL DATES
+    # anything else is rejected
     return None
 
 
 
-# ************** Label detection ***************
+# Date patterns
 _MONTH_RE = r'(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)[A-Z]*'
 
 DATE_PATTERNS = [
@@ -222,7 +217,7 @@ def extract_date(text):
                 return raw
     return None
 
-# ******************** Detects Label **********************
+# Label keywords
 def detect_label(text):
     t = text.upper()
     keywords = [
@@ -233,7 +228,7 @@ def detect_label(text):
     ]
     return "EXPIRY" if any(x in t for x in keywords) else None
 
-# *************** Gets image ****************
+# ESP32 camera
 def get_image():
     try:
         data = urllib.request.urlopen(ESP32_URL, timeout=5).read()
@@ -249,7 +244,7 @@ def get_image():
         print(f"  [IMAGE] ❌ {e}")
         return None
 
-# ***************** Clean OCR text ******************
+# Clean OCR text
 def clean_text(text):
     """Keep letters, digits and date separators (/ - . space). Dots preserved."""
     text = text.upper()
@@ -257,13 +252,11 @@ def clean_text(text):
     text = re.sub(r'\s+', ' ', text).strip()
     return text
 
-# ************** Image processing! *****************
+# Image processing
 def process_image(img, use_roi=True):
-    """
-    ROI upscaled 2× then run through fast filter stack.
-    fastNlMeansDenoising and bilateralFilter are replaced with GaussianBlur
-    + unsharp mask — same quality benefit, ~50× faster.
-    Produces 6 threshold variants (same set as the original script).
+    """Crop the ROI and build the threshold images that ocr_image reads.
+
+    GaussianBlur and an unsharp mask replace the slow denoise filters.
     """
     try:
         h, w, _ = img.shape
@@ -277,8 +270,7 @@ def process_image(img, use_roi=True):
 
         roi = img[roi_top:roi_bottom, roi_left:roi_right] if use_roi else img
 
-        # 2× upscale — Tesseract require for small printed text
-        # Phone photos are already large: only enlarge the small ESP32 crop.
+        # Tesseract needs big text, so upscale the small ESP32 crop (phone photos are already large).
         if use_roi:
             roi = cv2.resize(roi, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
 
@@ -286,18 +278,18 @@ def process_image(img, use_roi=True):
 
         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
 
-        # Fast denoise: GaussianBlur replaces fastNlMeansDenoising (saves time per attempt)
+        # GaussianBlur is much faster than fastNlMeansDenoising.
         blurred = cv2.GaussianBlur(gray, (3, 3), 0)
 
-        # CLAHE — goes against arducam uneven lighting, still very fast
+        # CLAHE evens out the uneven light from the ArduCam.
         clahe    = cv2.createCLAHE(clipLimit=4.0, tileGridSize=(8, 8))
         enhanced = clahe.apply(blurred)
 
-        # Unsharp mask replace bilateralFilter + morphology sharpen (efficiency change)
+        # Unsharp mask sharpens the text. Faster than bilateralFilter.
         sharp_blur = cv2.GaussianBlur(enhanced, (0, 0), 2)
         sharpened  = cv2.addWeighted(enhanced, 1.5, sharp_blur, -0.5, 0)
 
-        #  3 threshold variants + their inverses  
+        # three threshold types (inverses below)
         thresh_otsu_raw = cv2.threshold(
             sharpened, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
         )[1]
@@ -314,7 +306,7 @@ def process_image(img, use_roi=True):
             cv2.THRESH_BINARY, 15, 8
         )
 
-        # Morph close cleans up speckle (fast — small kernel)
+        # small close fills gaps and speckle
         k = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
         thresh_otsu     = cv2.morphologyEx(thresh_otsu_raw, cv2.MORPH_CLOSE, k)
         thresh_adaptive = cv2.morphologyEx(thresh_adaptive, cv2.MORPH_CLOSE, k)
@@ -336,13 +328,9 @@ def process_image(img, use_roi=True):
         print(f"  [PROCESS] ❌ {e}")
         return None
 
-# ************** Single OCR ************************
+# One OCR call
 def _ocr_worker(variant_name, thresh, psm):
-    """
-    One Tesseract call — designed to run inside a thread.
-    Always returns a result dict so the caller can log everything,
-    even empty / no-date reads.
-    """
+    """One Tesseract call, run inside a thread. Always returns a dict, even for empty reads."""
     try:
         raw   = pytesseract.image_to_string(thresh, config=f"--psm {psm} --oem 3")
         clean = clean_text(raw)
@@ -365,13 +353,11 @@ def _ocr_worker(variant_name, thresh, psm):
             'normalized_date': None, 'has_text': False, 'error': str(e),
         }
 
-# ******************* Parallel OCR ******************
+# Parallel OCR
 def ocr_image(processed, attempt_num=1):
-    """
-    6 threshold variants × 3 PSM modes = 18 calls, all fired in parallel.
-    Wall time ≈ one single Tesseract call instead of 18×.
-    Every result is printed — hits AND misses — so you can see exactly
-    what Tesseract is reading vs what the date patterns are catching.
+    """18 calls (6 threshold variants x 3 PSM modes) run in parallel.
+
+    Every result is printed, hits and misses, so the log shows what Tesseract read.
     """
     thresholds = [
         ('adaptive',     processed['thresh_adaptive']),
@@ -392,7 +378,6 @@ def ocr_image(processed, attempt_num=1):
         for f in as_completed(futures):
             results.append(f.result())
 
-    # ************* Prints each trial ******
     results.sort(key=lambda r: (r['variant'], r['psm']))
     print(f"\n  {'─'*60}")
     print(f"  ATTEMPT {attempt_num} — all {len(results)} OCR passes:")
@@ -421,7 +406,6 @@ def ocr_image(processed, attempt_num=1):
     show_debug(processed, attempt_num, results)
     return results
 
-# ***************** Debug window with viewer setups ****************
 def show_debug(processed, attempt_num, results):
     if not SHOW_DEBUG_WINDOW:
         return
@@ -466,7 +450,7 @@ def show_debug(processed, attempt_num, results):
     except Exception as e:
         print(f"  [DEBUG] non-fatal: {e}")
 
-# ************** Viewer mode with ROI box *******************
+# Viewer mode
 def viewer_mode():
     """Real-time viewer with fixed ROI"""
 
@@ -532,7 +516,7 @@ def viewer_mode():
 
     cv2.destroyAllWindows()
 
-# **************** health ******************
+# Routes
 @app.route('/health', methods=['GET'])
 def health():
     return jsonify({"status": "OK", "message": "Server is running"})
@@ -557,7 +541,7 @@ def produce_photo():
         return jsonify({"ok": False, "error": "unavailable", "message": "Something went wrong."}), 500
 
 
-# *********** Test ESP32 **************
+# Test the ESP32 link
 @app.route('/test-esp32', methods=['GET'])
 def test_esp32():
     try:
@@ -569,14 +553,14 @@ def test_esp32():
     except Exception as e:
         return jsonify({"status": "ERROR", "message": str(e)}), 500
 
-# *********** Viewer endpoint ***********
+# Opens the cv2 window on the laptop. Returns after Q is pressed.
 @app.route('/viewer', methods=['GET'])
 def start_viewer():
     viewer_mode()
     return jsonify({"status": "Viewer closed"})
 
-# ********** OCR Endpoint **********
-UPLOAD_MAX_SIDE = 1600   # Vision reads small print better at higher resolution
+# OCR
+UPLOAD_MAX_SIDE = 1600   # bigger photos keep small print readable
 
 
 PHOTO_OCR_TIMEOUT = 25   # seconds per Tesseract run on a phone photo
@@ -585,12 +569,9 @@ PHOTO_OCR_TIMEOUT = 25   # seconds per Tesseract run on a phone photo
 def ocr_photo(img):
     """Read the expiration date from a phone photo.
 
-    1. The cloud reader (cloud_ocr.py: Azure OpenAI, OpenAI or Google Vision)
-       when a key is set: handles colored/shiny packaging, dot-matrix print
-       and sideways text.
-    2. Tesseract on cropped text patches (photo_ocr.py) if no cloud reader is
-       set up or the cloud call fails.
-    The photo is only held in memory; nothing is written to disk.
+    The cloud reader (cloud_ocr.py) goes first when a key is set. It handles
+    shiny packaging, dot-matrix print and sideways text. Tesseract
+    (photo_ocr.py) is the fallback. Nothing is written to disk.
     """
     found, texts, source = None, [], None
     cloud_answered = False
@@ -627,10 +608,7 @@ def ocr_photo(img):
 
 
 def _uploaded_image():
-    """Photo sent by the app as multipart field 'image', or None.
-
-    None means no photo was sent, so /ocr captures from the ESP32 as before.
-    """
+    """The app's photo (multipart field 'image'), or None to use the ESP32 camera."""
     f = request.files.get('image')
     if f is None:
         return None
@@ -695,7 +673,7 @@ def ocr_scan():
 
                        else ocr_image(processed, attempt_num=attempts))
 
-            # ── Collect this attempt's results ──
+            # collect this attempt's results
             dates_this_attempt = []
             for r in results:
                 if r.get('has_text') and r['clean']:
@@ -715,7 +693,7 @@ def ocr_scan():
             print(f"  Dates this attempt : {date_summary if date_summary else 'none'}")
             print(f"  Running date tally : {Counter(burst_norm_dates).most_common()}\n")
 
-            # ── EARLY EXIT — date seen EARLY_EXIT_HITS times ──
+            # early exit: one date seen EARLY_EXIT_HITS times
             if burst_norm_dates:
                 top_norm, top_count = Counter(burst_norm_dates).most_common(1)[0]
                 if top_count >= EARLY_EXIT_HITS:
@@ -726,7 +704,7 @@ def ocr_scan():
             if i < BURST_COUNT - 1:
                 time.sleep(BURST_DELAY)
 
-        # **************** Confidencee ***********************
+        # pick the stable date
         stable_norm  = None
         stable_date  = None
         stable_label = None
@@ -750,7 +728,7 @@ def ocr_scan():
         mfg_only = (not stable_date and
                     date_parser.only_manufacture_date(' | '.join(all_clean_texts)))
 
-        # ********* Final summary 
+        # summary
         print("="*62)
         print(f"  SUMMARY  ({elapsed:.2f}s | {attempts} attempt(s))")
         print(f"  All norm dates  : {Counter(burst_norm_dates).most_common()}")
@@ -791,7 +769,7 @@ def ocr_scan():
         print(f"[OCR] ❌ ERROR: {e}")
         return jsonify({"success": False, "message": f"Error: {e}"}), 500
 
-# *************** Start, this will display through command window***************** 
+# start the server
 if __name__ == '__main__':
 
     print("\n" + "="*62)
@@ -818,8 +796,5 @@ if __name__ == '__main__':
             threaded=True
         )
 
-#personal NOtes: this python segment, runs by the windows command
-
-#windows[Windows + R] >>"cmd" >> type "cd desktop\ocr_test" (my personal file foolder path) >> then run "Python ocr_test.py"
-
-#OCR is now active, it uses http://<IP ADDRESS>/Capture to pull temporary images
+# On Windows: open cmd in the backend folder and run "python app.py".
+# It pulls photos from http://<IP>/capture on the ESP32.

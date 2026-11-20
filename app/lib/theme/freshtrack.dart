@@ -32,6 +32,10 @@ class Ft {
   static const dangerSoft = Color(0xFFFDE7E5);
   static const amber = Color(0xFFF59E0B);
 
+  /// Produce that is ripe: still good, but next in line after "fresh".
+  static const teal = Color(0xFF0F766E);
+  static const tealSoft = Color(0xFFDDF3EF);
+
   /// The typeface from the hi-fi mockups, bundled in assets/fonts.
   static const fontFamily = 'PlusJakartaSans';
 

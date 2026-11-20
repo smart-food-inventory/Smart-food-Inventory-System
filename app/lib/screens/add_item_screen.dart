@@ -14,12 +14,40 @@ import '../utils/item_validation.dart';
 import '../widgets/freshtrack_chrome.dart';
 import '../widgets/fullness_picker.dart';
 import 'date_camera_screen.dart';
+import 'produce_scan_screen.dart';
 import 'scan_screen.dart';
 
 typedef SaveItem = Future<void> Function(Map<String, Object?> item);
 typedef ScanBarcode = Future<String?> Function(BuildContext context);
 typedef LookupProduct = Future<ProductInfo?> Function(String barcode);
 typedef ReadLabel = Future<LabelReadResult> Function();
+
+/// Opens the produce photo scanner. Returns the name it added, or null.
+typedef ScanProduce = Future<String?> Function(BuildContext context);
+
+/// The fields saved for a new fridge item. The Add screen and the produce
+/// scanner both build items here so they always match.
+Map<String, Object?> newItemMap({
+  required String name,
+  required String fullness,
+  required DateTime? expiration,
+  required String type,
+  String barcode = '',
+}) {
+  return <String, Object?>{
+    'name': name,
+    'fullness': fullness,
+    'expiration': expiration == null ? '' : isoDate(expiration),
+    'type': type,
+    'barcode': barcode,
+  };
+}
+
+/// Saves to the local cache right away; Firebase sends it to the server
+/// when there is a connection (#18), so an offline save doesn't hang.
+Future<void> saveNewItem(Map<String, Object?> item) async {
+  await queuedWrite(userRef('fridge_items').push().set(item));
+}
 
 /// How the item is being added. The stored `type` values are unchanged
 /// from before the redesign.
@@ -60,6 +88,7 @@ class AddItemScreen extends StatefulWidget {
     this.scanBarcode,
     this.lookup,
     this.readLabel,
+    this.scanProduce,
     this.now,
     this.listenForDeviceScans = true,
   });
@@ -68,6 +97,7 @@ class AddItemScreen extends StatefulWidget {
   final ScanBarcode? scanBarcode;
   final LookupProduct? lookup;
   final ReadLabel? readLabel;
+  final ScanProduce? scanProduce;
 
   /// Fixed "today" for tests.
   final DateTime? now;
@@ -185,10 +215,23 @@ class _AddItemScreenState extends State<AddItemScreen> {
         .push<String>(MaterialPageRoute(builder: (_) => const ScanScreen()));
   }
 
-  /// Saves to the local cache right away; Firebase sends it to the server
-  /// when there is a connection (#18), so an offline save doesn't hang.
-  static Future<void> _saveToFirebase(Map<String, Object?> item) async {
-    await queuedWrite(userRef('fridge_items').push().set(item));
+  static Future<String?> _openProduceScan(BuildContext context) {
+    return Navigator.of(context).push<String>(
+      MaterialPageRoute(builder: (_) => const ProduceScanScreen()),
+    );
+  }
+
+  /// The produce scanner saves the item itself; it shows up here in the
+  /// "added this session" list so the user can keep going.
+  Future<void> _scanProduce() async {
+    final ScanProduce open = widget.scanProduce ?? _openProduceScan;
+    final name = await open(context);
+    if (name == null || !mounted) return;
+    setState(() {
+      _session.insert(0, name);
+      _name.clear();
+      _error = null;
+    });
   }
 
   Future<void> _scan() async {
@@ -321,20 +364,20 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
 
     final name = _name.text.trim();
-    final item = <String, Object?>{
-      'name': name,
-      'fullness': _fullness,
-      'expiration': _expiration == null ? '' : isoDate(_expiration!),
-      'type': _mode.type,
-      'barcode': _mode == AddMode.barcode ? _barcode : '',
-    };
+    final item = newItemMap(
+      name: name,
+      fullness: _fullness,
+      expiration: _expiration,
+      type: _mode.type,
+      barcode: _mode == AddMode.barcode ? _barcode : '',
+    );
 
     setState(() {
       _saving = true;
       _error = null;
     });
     try {
-      final SaveItem save = widget.onSave ?? _saveToFirebase;
+      final SaveItem save = widget.onSave ?? saveNewItem;
       await save(item);
     } catch (_) {
       if (mounted) {
@@ -671,8 +714,10 @@ class _AddItemScreenState extends State<AddItemScreen> {
         ];
       case AddMode.produce:
         return [
-          // Top of the Produce tab: other ways to add produce go here,
-          // above the name box.
+          _ProduceScanCard(onTap: _scanProduce),
+          const SizedBox(height: 14),
+          const _OrDivider(text: 'or pick it yourself'),
+          const SizedBox(height: 10),
           _nameField('Search fruits and vegetables'),
           const SizedBox(height: 10),
           Wrap(
@@ -1052,6 +1097,116 @@ class _CameraCard extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Entry point to the produce photo scanner, at the top of the Produce tab.
+class _ProduceScanCard extends StatelessWidget {
+  const _ProduceScanCard({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: 'Scan produce with the camera',
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: Ft.forest,
+        borderRadius: BorderRadius.circular(Ft.radius),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          key: const Key('add_item_scan_produce'),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: Colors.white12,
+                    borderRadius: BorderRadius.circular(Ft.radiusSmall),
+                  ),
+                  child: const Icon(
+                    Icons.photo_camera_outlined,
+                    color: Ft.mint,
+                    size: 24,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Scan produce',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        'Snap a photo to see how fresh it looks and how '
+                        'long it keeps.',
+                        style: TextStyle(
+                          color: Color(0xCCFFFFFF),
+                          fontSize: 12.5,
+                          height: 1.3,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: const BoxDecoration(
+                    color: Ft.mint,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(
+                    Icons.arrow_forward_rounded,
+                    color: Ft.forest,
+                    size: 18,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A thin line with a word in the middle, e.g. "or pick it yourself".
+class _OrDivider extends StatelessWidget {
+  const _OrDivider({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        const Expanded(child: Divider(color: Ft.border, height: 1)),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          child: Text(
+            text,
+            style: const TextStyle(fontSize: 12, color: Ft.muted),
+          ),
+        ),
+        const Expanded(child: Divider(color: Ft.border, height: 1)),
+      ],
     );
   }
 }
