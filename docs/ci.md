@@ -28,10 +28,12 @@ partition for the screens, PSRAM off for the sensor node. `secrets.h` is
 gitignored, so the job copies `secrets.example.h` to `secrets.h` before
 compiling.
 - This job is `continue-on-error`: a red cross does not block a merge. The
-  ESP32 core is pinned to 3.3.0 because core 4.0.0 breaks the Arducam_Mega
-  library (`return SPI.begin();` inside a void function). Library versions are
-  still not pinned, so it may break when one of them updates, and it has not
-  run on a clean runner long enough to trust yet. Once it has been green for a while, remove
+  ESP32 core is pinned to 3.3.0. The runner installs the latest Arducam_Mega
+  (3.0.0), which has `return SPI.begin();` inside a void function, so
+  main_terminal is compiled with `-fpermissive` to let that through as a
+  warning. The Arduino IDE on our PCs builds it without this. Library versions
+  are not pinned, so it may break when one of them updates, and it has not run
+  on a clean runner long enough to trust yet. Once it has been green for a while, remove
   `continue-on-error: true`.
 - If it fails, open the log of the sketch that failed. Compare with the
   Arduino IDE: a missing library goes in the `libraries:` list of the matrix, a
