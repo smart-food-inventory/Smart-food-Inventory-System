@@ -79,7 +79,7 @@ def clean(monkeypatch):
     produce._cache.clear()
 
 
-# ---------------------------------------------------------------- fallback
+# ---- fallback
 def test_candidates_order_and_dedupe(monkeypatch):
     monkeypatch.setenv('AZURE_OPENAI_DEPLOYMENT', 'gpt-4o-mini')
     monkeypatch.setenv('AZURE_OPENAI_FALLBACKS', 'my-one, gpt-4.1-mini ,')
@@ -138,7 +138,7 @@ def test_slot_shared_with_limit(monkeypatch):
     assert produce.identify(photo_bytes(), srv)['error'] == 'limit'
 
 
-# ---------------------------------------------------------------- /ai/status
+# ---- /ai/status
 @pytest.fixture
 def client():
     import app as server
@@ -187,7 +187,7 @@ def test_probe_flag_reaches_status(monkeypatch, client):
     assert seen == [False, True]
 
 
-# ---------------------------------------------------------------- /produce
+# ---- /produce
 def test_produce_happy_path():
     srv = Server(good={'gpt-4.1-mini'})
     out = produce.identify(photo_bytes(), srv)
@@ -298,7 +298,7 @@ def test_foodkeeper_no_match():
     assert produce.foodkeeper_match('Chocolate Cake') is None
 
 
-# ---------------------------------------------------------------- HTTP route
+# ---- HTTP route
 def test_produce_route(monkeypatch, client):
     srv = Server(good={'gpt-4.1-mini'})
     real = produce.identify

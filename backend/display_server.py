@@ -1,9 +1,3 @@
-    
-#NEW SCRIPT BELOW changes made, strict scroll check, retry before giveup
-#bottom limit recheck. build coordinates based on ends
-
-#Another attempt:
-
 import threading, queue, time, struct, io, base64, logging, socket
 import numpy as np
 from PIL import Image
@@ -69,7 +63,7 @@ def dominant_rgb(tile):
     b = (v & 31) * 255 // 31
     return (r << 16) | (g << 8) | b
 
-# ---------------------------------------------------------------- scroll detection
+# ---- scroll detection
 WTS = (np.random.RandomState(7).randint(1, 2**31 - 1, size=W).astype(np.uint64)
        * np.uint64(0x9E3779B1))
 
@@ -118,7 +112,7 @@ def detect_shift(prev, cur, d):
         return 0
     return d
 
-# ---------------------------------------------------------------- browser
+# ---- browser
 class Browser:
     def __init__(self, page, cdp):
         self.page, self.cdp = page, cdp
@@ -376,7 +370,7 @@ def browser_loop():
 
             br.cycle(prefetch_target(br, want["T"], want["dir"]))
 
-# ---------------------------------------------------------------- encoding
+# ---- encoding
 def rle(sub):
     h, w = sub.shape
     a = sub.ravel()
@@ -427,7 +421,7 @@ def collect_rects(swap, t, kb):
                     dirty[slots] = False
     return [encode_rect(a, x, y, kind, swap) for a, x, y, kind in jobs]
 
-# ---------------------------------------------------------------- HTTP
+# ---- HTTP
 @app.before_request
 def check_key():
     if request.args.get("k") != KEY:
@@ -486,7 +480,7 @@ def reset():
     actions.put(("reset",))
     return "ok"
 
-# ---------------------------------------------------------------- discovery
+# ---- discovery
 def lan_ip():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:

@@ -28,12 +28,11 @@ ROTATIONS = [None, cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE]
 
 
 def text_regions(gray: np.ndarray, max_regions: int = MAX_REGIONS):
-    """Boxes (x, y, w, h) around the densest clusters of text-like edges.
+    """Boxes (x, y, w, h) around the places with the most text-like edges.
 
-    Edges from print are dense and fine; edges from boxes, shadows and
-    backgrounds are sparse. A morphological gradient finds all edges, a
-    square closing joins characters into blocks (square, because the text
-    may run in either direction), and blocks are ranked by edge density.
+    Print has lots of fine edges. A square closing joins letters into blocks
+    (square, so text running either way still joins), and blocks are ranked
+    by edge density.
     """
     h, w = gray.shape
     grad = cv2.morphologyEx(gray, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))

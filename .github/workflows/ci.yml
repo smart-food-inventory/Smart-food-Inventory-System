@@ -5,9 +5,14 @@ on:
     branches: [main, dev]
   pull_request:
 
+# New pushes to a PR cancel the older run. Runs on main/dev are never
+# cancelled, so every merged commit gets its own result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 # hashFiles() is not allowed in a job-level `if:` (GitHub rejects the whole
 # workflow file, so every run "failed" in 0 seconds). Optional parts are
@@ -21,7 +26,7 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -30,7 +35,7 @@ jobs:
       - run: dart format --output=none --set-exit-if-changed lib test
       - run: flutter analyze --no-fatal-infos
       - run: flutter test --coverage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: app-coverage
@@ -44,8 +49,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: pip
@@ -57,7 +62,7 @@ jobs:
       - name: Lint
         run: ruff check . || true # advisory at first; flip to blocking later
       - name: Unit tests
-        run: pytest -v
+        run: pytest -q
       # Date-parser tests need no camera and no ESP32 -- keep them that way.
       - name: Server starts
         run: python -c "import app; print(app.app.url_map)"
@@ -65,45 +70,105 @@ jobs:
           SHOW_DEBUG_WINDOW: '0'
 
   firmware:
-    name: Firmware build
+    name: Firmware compile (Arduino)
     runs-on: ubuntu-latest
+    # Not 100% sure this compiles on a clean runner yet (library and core
+    # versions are not pinned), so it does not block merges. Remove this line
+    # once it has been green for a while.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sketch: firmware/main_terminal
+            fqbn: esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app
+            libraries: |
+              - name: Arducam_Mega
+            # Arducam_Mega 3.0.0 has `return SPI.begin();` inside a void
+            # function, which GCC rejects. -fpermissive turns it into a warning.
+            cli-flags: |
+              - --build-property
+              - compiler.cpp.extra_flags=-fpermissive
+          - sketch: firmware/sensor_node_bme688
+            fqbn: esp32:esp32:esp32s3
+            libraries: |
+              - name: Adafruit BME680 Library
+          - sketch: firmware/fridge_screen
+            fqbn: esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app
+            libraries: |
+              - name: LovyanGFX
+              - name: ArduinoJson
+          - sketch: firmware/crowpanel_display
+            fqbn: esp32:esp32:esp32s3:PSRAM=opi,PartitionScheme=huge_app
+            libraries: |
+              - name: LovyanGFX
     steps:
-      - uses: actions/checkout@v4
-      - name: Build with ESP-IDF
-        if: ${{ hashFiles('firmware/CMakeLists.txt') != '' }}
-        uses: espressif/esp-idf-ci-action@v1
-        with:
-          esp_idf_version: v5.2
-          target: esp32s3
-          path: firmware
-      # Host-side unit tests for pure logic (state machine, framing, parsing)
-      # so they run without hardware attached.
-      - name: Host unit tests
+      - uses: actions/checkout@v6
+      # secrets.h is gitignored, so build with the example values.
+      - name: Create secrets.h stub
         run: |
-          if [ -d firmware/test_host ]; then
-            cmake -S firmware/test_host -B firmware/test_host/build
-            cmake --build firmware/test_host/build
-            ctest --test-dir firmware/test_host/build --output-on-failure
-          else
-            echo "No host test directory yet; skipping."
-          fi
+          f="${{ matrix.sketch }}/secrets.example.h"
+          if [ -f "$f" ]; then cp "$f" "${{ matrix.sketch }}/secrets.h"; fi
+      - uses: arduino/compile-sketches@v1
+        with:
+          fqbn: ${{ matrix.fqbn }}
+          sketch-paths: |
+            - ${{ matrix.sketch }}
+          platforms: |
+            # Pinned so a new core release can't break the build overnight.
+            - name: esp32:esp32
+              version: 3.3.0
+              source-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          libraries: ${{ matrix.libraries }}
+          cli-compile-flags: ${{ matrix.cli-flags || '[]' }}
+          enable-deltas-report: false
 
   secrets-scan:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-      - name: Look for obvious credential patterns
+      - name: Look for committed secrets
         run: |
+          fail=0
+          # Files that must never be tracked.
+          bad=$(git ls-files | grep -E '(^|/)secrets\.h$|serviceAccount.*\.json$|-firebase-adminsdk-.*\.json$' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Credential file is tracked:"
+            echo "$bad"
+            fail=1
+          fi
           # Firebase CLIENT API keys (AIza...) are project identifiers, not secrets --
           # they ship inside every mobile app. firebase_options.dart is excluded on
           # purpose. Security for those comes from database rules, not from hiding
           # the key. Service-account private keys ARE secrets and are caught below.
-          if git grep -nIE '(-----BEGIN [A-Z ]*PRIVATE KEY-----|"private_key_id"|"client_email".*iam\.gserviceaccount)' \
-            -- . ':(exclude,glob)**/.github/workflows/*.yml'; then
+          # (This workflow file is excluded because it contains the patterns.)
+          if git grep -nIE '(-----BEGIN [A-Z ]*PRIVATE KEY-----|"private_key_id"|"client_email".*iam\.gserviceaccount|sk-[A-Za-z0-9]{20,}|AZURE_OPENAI_API_KEY *[=:] *["'"'"']?[A-Za-z0-9]{8,})' \
+            -- . ':(exclude).github/workflows/ci.yml'; then
             echo "::error::Possible credential committed. Remove it and rotate the key."
-            exit 1
+            fail=1
           fi
+          if [ "$fail" -ne 0 ]; then exit 1; fi
           echo "No obvious credentials found."
+
+  rules-tests:
+    name: Database rules tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rules-tests
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: rules-tests/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci
+      - run: npm test

@@ -1,4 +1,6 @@
 #Final Project
+
+CI checks and how to run them locally: [docs/ci.md](docs/ci.md)
 ### Customer Request:
 
 Our household regularly throws away food because we forget what we have and when it expires. Checking the date on every package is tedious, and by the time we notice something has gone bad, it's too late to use it. We would like a small device in the kitchen that lets us scan groceries as we put them away. It should recognize each product from its barcode, read the expiration date printed on the package, and save both to a shared inventory. We want a phone app that shows everything we have, sorted by what expires first, and warns us a few days before something goes bad so we can use it in time. Items without barcodes, like fruits and vegetables, should be easy to add by hand, and we need a way to mark things as used up. Everyone in the house should see the same list on their own phone, our data should stay private to our household, and the whole system must be simple enough for someone non-technical to use without help.
