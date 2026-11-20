@@ -1,8 +1,8 @@
 """Copy to config.py and edit. config.py is gitignored; this file is not.
 
-Every address that changes between networks or machines lives here and nowhere
-else. app.py should import from this module and print the values at startup,
-so a wrong address is visible immediately instead of after a 5-second timeout.
+Addresses and tuning values that change between networks or machines.
+Nothing imports this file yet. app.py reads ESP32_URL and TESSERACT_CMD from
+environment variables and keeps the other values hardcoded.
 """
 import os
 

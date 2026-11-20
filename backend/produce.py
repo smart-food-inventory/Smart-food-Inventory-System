@@ -53,7 +53,7 @@ _lock = threading.Lock()
 _cache: OrderedDict = OrderedDict()
 
 
-# ------------------------------------------------------------------ FoodKeeper
+# ---- FoodKeeper
 _FK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'foodkeeper_produce.json')
 _GENERIC = {'fruit', 'fruits', 'green', 'greens', 'whole', 'fresh', 'cut', 'egg', 'oil', 'soy',
             'protein', 'root', 'white', 'red', 'yellow', 'pickle', 'salad', 'baby', 'bagged'}
@@ -123,7 +123,7 @@ def _int_or_none(v):
     return n if 0 <= n <= 3650 else None
 
 
-# ------------------------------------------------------------------ photo
+# ---- photo
 def prepare_photo(raw: bytes):
     """(jpeg bytes at 512 px, base64) or None when raw is not a readable image."""
     img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)

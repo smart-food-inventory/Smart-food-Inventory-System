@@ -23,9 +23,8 @@ secret). They are never stored in the code. Any failure raises RuntimeError
 so the caller can fall back to the next service / Tesseract.
 
 Spending limit: OPENAI_DAILY_LIMIT calls per day (default 100), shared by the
-date reader and /produce. Past that,
-OpenAI is skipped until the next day (UTC). The server log shows which model
-answered and how many tokens it used.
+date reader and /produce. Past that, OpenAI is skipped until the next day
+(UTC). The server log shows which model answered and how many tokens it used.
 """
 from __future__ import annotations
 
@@ -43,7 +42,7 @@ import cv2
 
 TIMEOUT = 45   # seconds; the model router can take 20+ s when it picks a slow model
 
-# ------------------------------------------------------------------ OpenAI
+# ---- OpenAI
 OPENAI_URL = 'https://api.openai.com/v1/chat/completions'
 
 
@@ -305,7 +304,7 @@ def read_text_openai(img, urlopen=urllib.request.urlopen) -> str:
     return '' if answer.upper().startswith('NONE') else answer
 
 
-# ------------------------------------------------------------------ Google Vision
+# ---- Google Vision
 API_URL = 'https://vision.googleapis.com/v1/images:annotate?key={key}'
 
 
@@ -347,7 +346,7 @@ def read_text_vision(img, urlopen=urllib.request.urlopen) -> str:
     return result.get('fullTextAnnotation', {}).get('text', '')
 
 
-# ------------------------------------------------------------------ used by app.py
+# ---- used by app.py
 def is_configured() -> bool:
     return bool(openai_key() or api_key())
 
