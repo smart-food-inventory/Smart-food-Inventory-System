@@ -199,9 +199,10 @@ void _fallbackTests() {
       final primary = StreamController<List<ClimateWindow>>();
       final fallback = StreamController<List<ClimateWindow>>();
       final seen = <int>[];
-      final sub = withFallback(primary.stream, () => fallback.stream).listen(
-        (list) => seen.add(list.length),
-      );
+      final sub = withFallback(
+        primary.stream,
+        () => fallback.stream,
+      ).listen((list) => seen.add(list.length));
       primary.add(<ClimateWindow>[]);
       await Future<void>.delayed(Duration.zero);
       fallback.add([w(60)]);
