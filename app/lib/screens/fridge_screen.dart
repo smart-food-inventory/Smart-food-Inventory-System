@@ -264,8 +264,7 @@ class _FridgeViewState extends State<FridgeView> {
       imageFor: widget.imageFor,
       foodKeeper: widget.foodKeeper,
       now: widget.now,
-      onUseDate: (date) =>
-          widget.onUpdate(item, {'expiration': isoDate(date)}),
+      onUseDate: (date) => widget.onUpdate(item, {'expiration': isoDate(date)}),
       onEaten: () => widget.onEaten(item),
       onEdit: () => _showEditSheet(item),
       onAddDate: () => _addDate(item),
