@@ -119,9 +119,6 @@ WiFiServer server(80);
 // FIREBASE
 // ======================================================
 
-String firebaseURL =
-String(SECRET_FB_DB_URL) + "/fridge_items.json";
-
 const char* FB_DB_URL =
 SECRET_FB_DB_URL;
 
@@ -1087,8 +1084,8 @@ void handleBarcode() {
 
       // Hand the code to the fridge screen. The screen looks the product up,
       // lets you pick the date and fullness, and saves it to the linked
-      // household (users/<uid>/fridge_items). The old direct upload to the
-      // shared /fridge_items path is blocked by the per-user database rules.
+      // household (users/<uid>/fridge_items). The terminal no longer writes
+      // items to Firebase itself.
       PanelSerial.println("SCAN:" + barcode);
       unackedScan = barcode;
       scanSentAt = millis();

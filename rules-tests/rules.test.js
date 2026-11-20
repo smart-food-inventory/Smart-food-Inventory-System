@@ -202,24 +202,16 @@ test('only the sensor account writes bme history; any signed-in user reads', asy
   await assertSucceeds(as(STRANGER).ref('bme/history/1700000000').get());
 });
 
-// --- legacy top-level paths: CURRENT behaviour ---
-// NOTE: another PR is tightening /fridge_items. These tests document the rules
-// as they are on this branch (any signed-in user can read AND write the legacy
-// top-level /fridge_items). When that PR lands, update the two tests marked
-// LEGACY-FRIDGE-ITEMS so they expect assertFails for non-owners.
+// --- old shared top-level paths are gone (#63) ---
 
-test('LEGACY-FRIDGE-ITEMS: any signed-in user can read top-level fridge_items (current rules)', async () => {
-  await assertSucceeds(as(STRANGER).ref('fridge_items').get());
+test('nobody can read or write the old top-level fridge_items', async () => {
+  await assertFails(as(STRANGER).ref('fridge_items').get());
+  await assertFails(as(STRANGER).ref('fridge_items/new1').set({ name: 'Anything' }));
 });
 
-test('LEGACY-FRIDGE-ITEMS: any signed-in user can write top-level fridge_items (current rules)', async () => {
-  await assertSucceeds(as(STRANGER).ref('fridge_items/new1').set({ name: 'Anything' }));
-  await assertSucceeds(as(STRANGER).ref('fridge_items/old1').remove());
-});
-
-test('legacy status, alerts, events: signed-in read, nobody writes', async () => {
+test('old top-level status, alerts and events are closed too', async () => {
   for (const p of ['status', 'alerts', 'events']) {
-    await assertSucceeds(as(STRANGER).ref(p).get());
+    await assertFails(as(STRANGER).ref(p).get());
     await assertFails(as(STRANGER).ref(p + '/x').set('y'));
   }
 });

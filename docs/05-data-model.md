@@ -39,6 +39,16 @@ devices/{deviceId}/owner: string   // householdId the fridge screen shows
 
 **Rules** (`database.rules.json`): the creator, the members, and any fridge screen linked to the household can read and write `users/{householdId}`. Nobody else can. Anyone in the household can link or unlink a fridge screen.
 
+There is no shared `fridge_items` at the top level any more (it used to be readable and writable by every signed-in user, #63). Items are only written by the app and by the fridge screen, both under `users/{householdId}/fridge_items`. The main terminal does not write items; it hands the scanned barcode to the fridge screen over UART. The old top-level `status`, `alerts` and `events` read rules are gone too; nothing in the app reads them.
+
+The climate monitor script (`backend/climate_monitor.py`, runs with the Firebase admin key, so the rules do not apply to it) watches one household, set with `FRIDGE_HOUSEHOLD=<householdId>`. It reads that household's `fridge_items` and writes its output under `users/{householdId}/monitor/`:
+
+```
+users/{householdId}/monitor/alerts/{key}      // severity, msg, type, since, ts
+users/{householdId}/monitor/events/{ts}_{kind}
+users/{householdId}/monitor/status            // ts, sensor, door, temp, hum, alerts
+```
+
 ### Fridge climate (System 2 → System 1 → app)
 
 System 2 (BME688 sensor) sends a reading to System 1 (main terminal) over ESP-NOW every few seconds; the EE team sets that rate. System 1 averages them and uploads **one record per 30-minute window** (`AVG_WINDOW_SEC` in `main_terminal.ino`), keeping up to 20 hours of windows while offline and two weeks online:
