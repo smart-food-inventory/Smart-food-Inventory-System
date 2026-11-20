@@ -260,11 +260,7 @@ class _MenuGroup extends StatelessWidget {
         children: [
           for (var i = 0; i < children.length; i++) ...[
             if (i > 0)
-              const Divider(
-                height: 1,
-                indent: 64,
-                color: Ft.borderSoft,
-              ),
+              const Divider(height: 1, indent: 64, color: Ft.borderSoft),
             children[i],
           ],
         ],

@@ -141,7 +141,6 @@ void main() {
     expect(find.byKey(const Key('household_remove_sam')), findsNothing);
   });
 
-
   group('redesign', () {
     testWidgets('the copy button puts the invite code on the clipboard', (
       tester,
@@ -170,9 +169,7 @@ void main() {
       expect(find.text('Code copied'), findsOneWidget);
     });
 
-    testWidgets('the invite code is read out letter by letter', (
-      tester,
-    ) async {
+    testWidgets('the invite code is read out letter by letter', (tester) async {
       final handle = tester.ensureSemantics();
       await pump(tester, me: 'me', household: 'me', people: [owner]);
       await tester.tap(find.byKey(const Key('household_make_invite')));

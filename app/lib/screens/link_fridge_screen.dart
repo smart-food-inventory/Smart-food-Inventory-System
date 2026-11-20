@@ -370,10 +370,7 @@ class _SectionCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Semantics(
-            header: true,
-            child: Text(title, style: Ft.sectionTitle),
-          ),
+          Semantics(header: true, child: Text(title, style: Ft.sectionTitle)),
           const SizedBox(height: 14),
           child,
         ],

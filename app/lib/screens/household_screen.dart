@@ -171,9 +171,8 @@ class _HouseholdScreenState extends State<HouseholdScreen> {
     if (code == null) return;
     await Clipboard.setData(ClipboardData(text: code));
     if (!mounted) return;
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Code copied')));
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Code copied')));
   }
 
   static const _maxContentWidth = 560.0;
@@ -507,10 +506,7 @@ class _Header extends StatelessWidget {
             children: [
               Text(eyebrow, style: Ft.eyebrow),
               const SizedBox(height: 2),
-              Semantics(
-                header: true,
-                child: Text(title, style: Ft.heading),
-              ),
+              Semantics(header: true, child: Text(title, style: Ft.heading)),
             ],
           ),
         ),

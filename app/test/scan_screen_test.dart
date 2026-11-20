@@ -81,9 +81,7 @@ void main() {
       expect(find.text('Point the camera at the barcode'), findsOneWidget);
       expect(find.text('BARCODE'), findsOneWidget);
       final frame = tester.getRect(find.byKey(const Key('scan_frame')));
-      final hint = tester.getRect(
-        find.text('Point the camera at the barcode'),
-      );
+      final hint = tester.getRect(find.text('Point the camera at the barcode'));
       expect(frame.bottom, lessThan(hint.top));
     });
 
