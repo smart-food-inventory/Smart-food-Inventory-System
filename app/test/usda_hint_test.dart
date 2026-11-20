@@ -51,10 +51,7 @@ void main() {
 
   testWidgets('a matching item shows how long it keeps', (tester) async {
     await pump(tester, [berries]);
-    expect(
-      find.text('Keeps 3–5 days in the fridge (USDA)'),
-      findsOneWidget,
-    );
+    expect(find.text('Keeps 3–5 days in the fridge (USDA)'), findsOneWidget);
     // It has a date, so no suggestion chip.
     expect(find.byKey(const Key('usda_use_b')), findsNothing);
   });
