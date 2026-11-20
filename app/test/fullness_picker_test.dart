@@ -30,8 +30,17 @@ void main() {
   testWidgets('all five full labels are shown at 375 px', (tester) async {
     await open(tester, onChanged: (_) {});
 
-    for (final option in kFullnessOptions) {
-      expect(find.text(option), findsOneWidget);
+    // The row scrolls sideways, so bring each chip into view first.
+    for (var i = 0; i < kFullnessOptions.length; i++) {
+      await tester.scrollUntilVisible(
+        find.byKey(ValueKey('fullness_$i')),
+        60,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('fullness_picker')),
+          matching: find.byType(Scrollable),
+        ),
+      );
+      expect(find.text(kFullnessOptions[i]), findsOneWidget);
     }
   });
 
@@ -39,6 +48,14 @@ void main() {
     await open(tester, onChanged: (_) {});
 
     for (var i = 0; i < kFullnessOptions.length; i++) {
+      await tester.scrollUntilVisible(
+        find.byKey(ValueKey('fullness_$i')),
+        60,
+        scrollable: find.descendant(
+          of: find.byKey(const Key('fullness_picker')),
+          matching: find.byType(Scrollable),
+        ),
+      );
       final chip = tester.getRect(find.byKey(ValueKey('fullness_$i')));
       final text = tester.getRect(find.text(kFullnessOptions[i]));
       expect(chip.contains(text.topLeft), isTrue, reason: 'option $i');
