@@ -137,7 +137,7 @@ SECRET_FB_DEV_PASS;
 // sends ONE record per window to the fridge screen, which saves it to
 // users/<household>/climate/history/<window start> (average, min and max).
 // The app reads these to show fridge conditions.
-#define AVG_WINDOW_SEC (30UL * 60UL)          // one upload every 30 min
+#define AVG_WINDOW_SEC (30UL * 60UL)          // one average every 30 min, sent to the fridge screen
 #define RETENTION_SEC (14UL * 24UL * 3600UL)  // two weeks; the fridge screen deletes older windows (CLIMATE_KEEP_SEC there)
 #define PEND_MAX 40                           // 40 windows = 20 h kept while offline
 #define SEND_LIVE_READING 0                   // 1 = also PUT every reading to /bme/latest

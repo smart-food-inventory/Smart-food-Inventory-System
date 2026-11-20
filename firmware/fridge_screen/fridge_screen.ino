@@ -815,8 +815,10 @@ void climateFlush()
   if (code != 200 && !refused) return;
   if (code == 200) {
     dbRequest("DELETE", base + String((unsigned long)(ts - CLIMATE_KEEP_SEC)), "", nullptr);
-    climateAckTs = ts;
   }
+  // Ack refused windows too, so the main terminal drops them instead of
+  // resending the same one forever and blocking the rest.
+  climateAckTs = ts;
   xSemaphoreTake(dataMutex, portMAX_DELAY);
   climateJson = "";
   climateTs = 0;
