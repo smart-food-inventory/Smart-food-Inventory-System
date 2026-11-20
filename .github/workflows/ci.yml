@@ -110,7 +110,10 @@ jobs:
           sketch-paths: |
             - ${{ matrix.sketch }}
           platforms: |
+            # Pinned to the 3.x core. Core 4.0.0 breaks Arducam_Mega 3.0.0
+            # (its arducamSpiBegin() is void but returns SPI.begin()).
             - name: esp32:esp32
+              version: 3.3.0
               source-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           libraries: ${{ matrix.libraries }}
           enable-deltas-report: false
