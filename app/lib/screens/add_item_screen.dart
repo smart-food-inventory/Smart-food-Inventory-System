@@ -3,16 +3,20 @@ import 'dart:typed_data';
 
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
+import '../services/item_photo.dart';
 import '../services/label_reader.dart';
 import '../services/product_cache.dart';
 import '../services/product_lookup.dart';
 import '../services/offline_sync.dart';
 import '../services/user_db.dart';
 import '../theme/freshtrack.dart';
+import '../utils/item_photo.dart';
 import '../utils/item_validation.dart';
 import '../widgets/freshtrack_chrome.dart';
 import '../widgets/fullness_picker.dart';
+import '../widgets/source_image.dart';
 import 'date_camera_screen.dart';
 import 'produce_scan_screen.dart';
 import 'scan_screen.dart';
@@ -33,6 +37,7 @@ Map<String, Object?> newItemMap({
   required DateTime? expiration,
   required String type,
   String barcode = '',
+  String image = '',
 }) {
   return <String, Object?>{
     'name': name,
@@ -40,6 +45,38 @@ Map<String, Object?> newItemMap({
     'expiration': expiration == null ? '' : isoDate(expiration),
     'type': type,
     'barcode': barcode,
+    // Only leftovers have a photo; other items keep the same fields as before.
+    if (image.isNotEmpty) 'image': image,
+  };
+}
+
+/// USDA: cooked leftovers keep 3 to 4 days in the fridge. The use-by date
+/// starts at the later end, so it is cooked date + 4 days.
+const kLeftoversFridgeDays = 4;
+const kLeftoversNote = 'USDA: 3–4 days in the fridge';
+
+/// Default use-by date for leftovers cooked on [cooked].
+DateTime leftoversUseBy(DateTime cooked) =>
+    DateTime(cooked.year, cooked.month, cooked.day + kLeftoversFridgeDays);
+
+/// The fields saved for a leftovers item: the usual ones, the photo as a
+/// data URI (when there is one) and the day it was cooked.
+Map<String, Object?> leftoversItemMap({
+  required String name,
+  required String fullness,
+  required DateTime? expiration,
+  required DateTime cooked,
+  String image = '',
+}) {
+  return <String, Object?>{
+    ...newItemMap(
+      name: name,
+      fullness: fullness,
+      expiration: expiration,
+      type: AddMode.leftovers.type,
+      image: image,
+    ),
+    'cooked': isoDate(cooked),
   };
 }
 
@@ -89,6 +126,7 @@ class AddItemScreen extends StatefulWidget {
     this.lookup,
     this.readLabel,
     this.scanProduce,
+    this.pickPhoto,
     this.now,
     this.listenForDeviceScans = true,
   });
@@ -98,6 +136,9 @@ class AddItemScreen extends StatefulWidget {
   final LookupProduct? lookup;
   final ReadLabel? readLabel;
   final ScanProduce? scanProduce;
+
+  /// Camera or photo library for the leftovers photo. Tests pass a fake.
+  final PickItemPhoto? pickPhoto;
 
   /// Fixed "today" for tests.
   final DateTime? now;
@@ -130,6 +171,12 @@ class _AddItemScreenState extends State<AddItemScreen> {
   /// The "No date" chip is picked: Save stores the item without a date,
   /// the same as the "Save without a date" link.
   bool _noDate = false;
+
+  /// Leftovers: the photo (kept as picked) and the day it was cooked. The
+  /// use-by date follows the cooked date until the user sets their own.
+  Uint8List? _photo;
+  DateTime? _cooked;
+  bool _useByEdited = false;
 
   bool _readingLabel = false;
   String? _labelMessage;
@@ -193,12 +240,31 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
   }
 
+  /// Puts the leftovers defaults in place: cooked today, USDA use-by date.
+  void _resetLeftovers() {
+    final today = _today;
+    _cooked = DateTime(today.year, today.month, today.day);
+    _expiration = leftoversUseBy(_cooked!);
+    _noDate = false;
+    _useByEdited = false;
+    _photo = null;
+  }
+
   void _switchMode(AddMode mode) {
     if (mode == _mode) return;
     setState(() {
+      final leaving = _mode;
       _mode = mode;
       _error = null;
       _labelMessage = null;
+      if (mode == AddMode.leftovers) {
+        _resetLeftovers();
+      } else if (leaving == AddMode.leftovers) {
+        _photo = null;
+        _cooked = null;
+        if (!_useByEdited) _expiration = null;
+        _useByEdited = false;
+      }
       if (mode != AddMode.barcode) {
         _name.clear();
         _barcode = '';
@@ -231,6 +297,46 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _session.insert(0, name);
       _name.clear();
       _error = null;
+    });
+  }
+
+  Future<void> _pickLeftoversPhoto(ImageSource source) async {
+    final PickItemPhoto pick = widget.pickPhoto ?? pickItemPhoto;
+    Uint8List? bytes;
+    try {
+      bytes = await pick(source);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _error = 'Could not open the camera or photo library');
+      return;
+    }
+    if (bytes == null || !mounted) return;
+    if (!photoFitsLimit(bytes)) {
+      setState(() => _error = 'That photo could not be used. Try another one');
+      return;
+    }
+    setState(() {
+      _photo = bytes;
+      _error = null;
+    });
+  }
+
+  Future<void> _pickCooked() async {
+    final today = _today;
+    final day = DateTime(today.year, today.month, today.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _cooked ?? day,
+      firstDate: DateTime(day.year, day.month, day.day - 30),
+      lastDate: day,
+      helpText: 'Cooked on',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _cooked = picked;
+      _error = null;
+      // Keep the USDA date in step until the user picks their own.
+      if (!_useByEdited) _expiration = leftoversUseBy(picked);
     });
   }
 
@@ -304,16 +410,21 @@ class _AddItemScreenState extends State<AddItemScreen> {
 
   Future<void> _pickDate() async {
     final today = _today;
+    final first = DateTime(today.year, today.month, today.day);
+    var initial = _expiration ?? first;
+    // Leftovers cooked a while ago can start before today.
+    if (initial.isBefore(first)) initial = first;
     final picked = await showDatePicker(
       context: context,
-      initialDate: _expiration ?? today,
-      firstDate: DateTime(today.year, today.month, today.day),
+      initialDate: initial,
+      firstDate: first,
       lastDate: DateTime(2100),
       helpText: 'Expiration date',
     );
     if (picked != null && mounted) {
       setState(() {
         _expiration = picked;
+        _useByEdited = true;
         _noDate = false;
         _error = null;
       });
@@ -325,6 +436,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
     final today = _today;
     setState(() {
       _expiration = DateTime(today.year, today.month, today.day + days);
+      _useByEdited = true;
       _noDate = false;
       _error = null;
     });
@@ -343,6 +455,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
   void _chooseNoDate() {
     setState(() {
       _noDate = true;
+      _useByEdited = true;
       _expiration = null;
       _error = null;
     });
@@ -364,13 +477,22 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
 
     final name = _name.text.trim();
-    final item = newItemMap(
-      name: name,
-      fullness: _fullness,
-      expiration: _expiration,
-      type: _mode.type,
-      barcode: _mode == AddMode.barcode ? _barcode : '',
-    );
+    final photo = _photo;
+    final item = _mode == AddMode.leftovers
+        ? leftoversItemMap(
+            name: name,
+            fullness: _fullness,
+            expiration: _expiration,
+            cooked: _cooked ?? _today,
+            image: photo == null ? '' : photoDataUri(photo),
+          )
+        : newItemMap(
+            name: name,
+            fullness: _fullness,
+            expiration: _expiration,
+            type: _mode.type,
+            barcode: _mode == AddMode.barcode ? _barcode : '',
+          );
 
     setState(() {
       _saving = true;
@@ -418,6 +540,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
       _noDate = false;
       _fullness = kFullnessOptions.first;
       _labelMessage = null;
+      if (_mode == AddMode.leftovers) _resetLeftovers();
     });
   }
 
@@ -742,7 +865,18 @@ class _AddItemScreenState extends State<AddItemScreen> {
           ),
         ];
       case AddMode.leftovers:
-        return [_nameField('e.g. Pizza, Rice, Pasta')];
+        return [
+          _LeftoversPhotoCard(
+            photo: _photo,
+            cameraAvailable: itemPhotoCameraAvailable,
+            onPick: _pickLeftoversPhoto,
+            onRemove: () => setState(() => _photo = null),
+          ),
+          const SizedBox(height: 12),
+          _nameField('e.g. Pizza, Rice, Pasta'),
+          const SizedBox(height: 12),
+          _CookedOnField(date: _cooked ?? _today, onTap: _pickCooked),
+        ];
     }
   }
 
@@ -782,7 +916,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
   ];
 
   Widget _buildDateField() {
-    final canReadLabel = _mode != AddMode.produce;
+    final canReadLabel = _mode == AddMode.barcode;
     final expiration = _expiration;
     final String dateText;
     if (expiration != null) {
@@ -846,6 +980,14 @@ class _AddItemScreenState extends State<AddItemScreen> {
               ),
             ],
           ),
+          if (_mode == AddMode.leftovers) ...[
+            const SizedBox(height: 8),
+            const Text(
+              kLeftoversNote,
+              key: Key('add_item_usda_note'),
+              style: TextStyle(color: Ft.muted, fontSize: 12.5),
+            ),
+          ],
           if (canReadLabel) ...[
             const SizedBox(height: 8),
             _readLabelButton(),
@@ -1187,6 +1329,220 @@ class _ProduceScanCard extends StatelessWidget {
   }
 }
 
+/// "Add a photo" at the top of the Leftovers tab: take one or pick one, and
+/// the thumbnail replaces the buttons once there is a photo.
+class _LeftoversPhotoCard extends StatelessWidget {
+  const _LeftoversPhotoCard({
+    required this.photo,
+    required this.cameraAvailable,
+    required this.onPick,
+    required this.onRemove,
+  });
+
+  final Uint8List? photo;
+  final bool cameraAvailable;
+  final void Function(ImageSource source) onPick;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = photo;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Ft.field,
+        borderRadius: BorderRadius.circular(Ft.radius),
+      ),
+      child: bytes == null ? _empty() : _withPhoto(bytes),
+    );
+  }
+
+  Widget _empty() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Row(
+          children: [
+            Icon(Icons.photo_camera_outlined, color: Ft.greenDark, size: 24),
+            SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Add a photo',
+                    style: TextStyle(
+                      color: Ft.ink,
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    'Optional. It shows next to the item in your fridge.',
+                    style: TextStyle(color: Ft.muted, fontSize: 12.5),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            if (cameraAvailable) ...[
+              Expanded(
+                child: _button(
+                  key: const Key('add_item_photo_camera'),
+                  icon: Icons.photo_camera_outlined,
+                  label: 'Take photo',
+                  source: ImageSource.camera,
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: _button(
+                key: const Key('add_item_photo_library'),
+                icon: Icons.photo_library_outlined,
+                label: 'Choose photo',
+                source: ImageSource.gallery,
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _button({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required ImageSource source,
+  }) {
+    return SizedBox(
+      height: 48,
+      child: FilledButton.icon(
+        key: key,
+        onPressed: () => onPick(source),
+        style: FilledButton.styleFrom(
+          backgroundColor: Ft.greenSoft,
+          foregroundColor: Ft.greenDark,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          ),
+          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+        ),
+        icon: Icon(icon, size: 19),
+        label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+      ),
+    );
+  }
+
+  Widget _withPhoto(Uint8List bytes) {
+    return Row(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(Ft.radiusSmall),
+          child: Image.memory(
+            bytes,
+            key: const Key('add_item_photo_thumb'),
+            width: 72,
+            height: 72,
+            fit: BoxFit.cover,
+            gaplessPlayback: true,
+            excludeFromSemantics: true,
+            errorBuilder: (_, _, _) => const SizedBox(
+              width: 72,
+              height: 72,
+              child: Icon(Icons.broken_image_outlined, color: Ft.muted),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        const Expanded(
+          child: Text(
+            'Photo added',
+            style: TextStyle(
+              color: Ft.ink,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        TextButton(
+          key: const Key('add_item_photo_retake'),
+          onPressed: () => onPick(
+            cameraAvailable ? ImageSource.camera : ImageSource.gallery,
+          ),
+          style: TextButton.styleFrom(
+            foregroundColor: Ft.greenDark,
+            minimumSize: const Size(48, 48),
+          ),
+          child: const Text('Retake'),
+        ),
+        TextButton(
+          key: const Key('add_item_photo_remove'),
+          onPressed: onRemove,
+          style: TextButton.styleFrom(
+            foregroundColor: Ft.muted,
+            minimumSize: const Size(48, 48),
+          ),
+          child: const Text('Remove'),
+        ),
+      ],
+    );
+  }
+}
+
+/// "Cooked on" date under the name on the Leftovers tab.
+class _CookedOnField extends StatelessWidget {
+  const _CookedOnField({required this.date, required this.onTap});
+
+  final DateTime date;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text('Cooked on', style: Ft.label),
+        const SizedBox(height: 6),
+        Semantics(
+          button: true,
+          label: 'Cooked on',
+          child: InkWell(
+            key: const Key('add_item_cooked'),
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(Ft.radiusSmall),
+            child: InputDecorator(
+              decoration: Ft.input(
+                icon: Icons.soup_kitchen_outlined,
+                suffix: const Icon(
+                  Icons.expand_more,
+                  size: 20,
+                  color: Ft.muted,
+                ),
+              ),
+              child: Text(
+                displayDate(date),
+                style: const TextStyle(
+                  fontSize: 15,
+                  color: Ft.ink,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// A thin line with a word in the middle, e.g. "or pick it yourself".
 class _OrDivider extends StatelessWidget {
   const _OrDivider({required this.text});
@@ -1378,15 +1734,11 @@ class _ProductPhoto extends StatelessWidget {
     if (url.isEmpty) return placeholder;
     return ClipRRect(
       borderRadius: BorderRadius.circular(Ft.radiusSmall),
-      child: Image.network(
-        url,
+      child: SourceImage(
+        src: url,
         width: _size,
         height: _size,
-        fit: BoxFit.cover,
-        excludeFromSemantics: true,
-        errorBuilder: (_, _, _) => placeholder,
-        loadingBuilder: (_, child, progress) =>
-            progress == null ? child : placeholder,
+        placeholder: placeholder,
       ),
     );
   }
