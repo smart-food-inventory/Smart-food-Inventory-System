@@ -56,11 +56,8 @@ const kLeftoversFridgeDays = 4;
 const kLeftoversNote = 'USDA: 3–4 days in the fridge';
 
 /// Default use-by date for leftovers cooked on [cooked].
-DateTime leftoversUseBy(DateTime cooked) => DateTime(
-  cooked.year,
-  cooked.month,
-  cooked.day + kLeftoversFridgeDays,
-);
+DateTime leftoversUseBy(DateTime cooked) =>
+    DateTime(cooked.year, cooked.month, cooked.day + kLeftoversFridgeDays);
 
 /// The fields saved for a leftovers item: the usual ones, the photo as a
 /// data URI (when there is one) and the day it was cooked.
@@ -315,9 +312,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
     }
     if (bytes == null || !mounted) return;
     if (!photoFitsLimit(bytes)) {
-      setState(
-        () => _error = 'That photo could not be used. Try another one',
-      );
+      setState(() => _error = 'That photo could not be used. Try another one');
       return;
     }
     setState(() {
@@ -880,10 +875,7 @@ class _AddItemScreenState extends State<AddItemScreen> {
           const SizedBox(height: 12),
           _nameField('e.g. Pizza, Rice, Pasta'),
           const SizedBox(height: 12),
-          _CookedOnField(
-            date: _cooked ?? _today,
-            onTap: _pickCooked,
-          ),
+          _CookedOnField(date: _cooked ?? _today, onTap: _pickCooked),
         ];
     }
   }
