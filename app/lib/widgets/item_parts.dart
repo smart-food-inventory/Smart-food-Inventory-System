@@ -5,6 +5,7 @@ import '../theme/freshtrack.dart';
 import '../utils/expiry.dart';
 import '../utils/inventory.dart';
 import 'freshtrack_chrome.dart';
+import 'source_image.dart';
 
 /// Building blocks shared by the Fridge, Shopping and Calendar screens, so
 /// an item looks the same wherever it appears.
@@ -68,6 +69,11 @@ class _ItemThumbState extends State<ItemThumb> {
   @override
   void initState() {
     super.initState();
+    // A photo saved with the item (leftovers) wins over a barcode lookup.
+    if (widget.item.image.isNotEmpty) {
+      _url = widget.item.image;
+      return;
+    }
     widget.imageFor?.call(widget.item).then((url) {
       if (mounted && url != null) setState(() => _url = url);
     }, onError: (Object _) {});
@@ -91,14 +97,11 @@ class _ItemThumbState extends State<ItemThumb> {
     if (url == null) return icon;
     return ClipRRect(
       borderRadius: radius,
-      child: Image.network(
-        url,
+      child: SourceImage(
+        src: url,
         width: widget.size,
         height: widget.size,
-        fit: BoxFit.cover,
-        excludeFromSemantics: true,
-        errorBuilder: (_, _, _) => icon,
-        frameBuilder: (_, child, frame, _) => frame == null ? icon : child,
+        placeholder: icon,
       ),
     );
   }
