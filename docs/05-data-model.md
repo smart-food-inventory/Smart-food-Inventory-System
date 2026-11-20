@@ -51,10 +51,10 @@ users/{householdId}/monitor/status            // ts, sensor, door, temp, hum, al
 
 ### Fridge climate (System 2 → System 1 → app)
 
-System 2 (BME688 sensor) sends a reading to System 1 (main terminal) over ESP-NOW every few seconds; the EE team sets that rate. System 1 averages them and uploads **one record per 30-minute window** (`AVG_WINDOW_SEC` in `main_terminal.ino`), keeping up to 20 hours of windows while offline and two weeks online:
+System 2 (BME688 sensor) sends a reading to System 1 (main terminal) over ESP-NOW every few seconds; the EE team sets that rate. System 1 averages them and makes **one record per 30-minute window** (`AVG_WINDOW_SEC` in `main_terminal.ino`), keeping up to 20 hours of windows while offline. The main terminal does not write to Firebase itself: it sends each finished window to the fridge screen over UART (`CLIMATE:<ts>,<t>,<tx>,<tn>,<h>,<hx>,<p>,<g>,<n>`). The screen is linked to a household, so it saves the record under that household and answers `CLIMATE_OK:<ts>`; the terminal keeps the window and sends it again until that answer comes. The screen deletes windows older than two weeks.
 
 ```
-bme/history/{windowStart}         // seconds since epoch, start of the 30-min window
+users/{householdId}/climate/history/{windowStart}   // seconds since epoch, start of the 30-min window
   ts: number    // same as the key
   t:  number    // average temperature, °C
   tx: number    // highest temperature in the window, °C
@@ -66,7 +66,9 @@ bme/history/{windowStart}         // seconds since epoch, start of the 30-min wi
   n:  number    // readings averaged
 ```
 
-Older records under the same path are one-minute averages; the app handles both. `bme/latest` (every raw reading) is off by default (`SEND_LIVE_READING 0`).
+Only the household (creator, members) and the fridge screens linked to it can read and write this, because it sits under `users/{householdId}`. The rules also check that each record has `ts`, `t` and `h` and a 10-digit key (#62).
+
+**Legacy path:** firmware from before #62 wrote the same records to the shared `bme/history` (and optionally `bme/latest`), readable by every signed-in user and writable only by the old terminal account. The app reads the household path first and falls back to `bme/history` while the household has no windows, so the demo keeps working until the boards are reflashed. Remove the `bme` rules and the fallback after that. Older records under `bme/history` are one-minute averages; the app handles both.
 
 **App** (`lib/utils/climate.dart`, `widgets/fridge_conditions.dart`): reads the last 60 windows and applies the USDA rule: a fridge should be at 40 °F (4.4 °C) or below, and perishable food held above 40 °F for more than 2 hours should be thrown out. Time above 40 °F is added up over the last 24 hours. Which items are perishable comes from the USDA FoodKeeper fridge storage table (FSIS, public domain), bundled as `app/assets/foodkeeper_fridge.json`.
 

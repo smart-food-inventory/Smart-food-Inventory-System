@@ -134,10 +134,11 @@ SECRET_FB_DEV_PASS;
 
 // Climate data (System 2 -> System 1 -> Firebase). System 2 sends a reading
 // every few seconds (the EE team sets that rate); System 1 averages them and
-// uploads ONE record per window to /bme/history/<window start>, with the
-// average, min and max. The app reads these to show fridge conditions.
-#define AVG_WINDOW_SEC (30UL * 60UL)          // one upload every 30 min
-#define RETENTION_SEC (14UL * 24UL * 3600UL)  // keep two weeks of averages
+// sends ONE record per window to the fridge screen, which saves it to
+// users/<household>/climate/history/<window start> (average, min and max).
+// The app reads these to show fridge conditions.
+#define AVG_WINDOW_SEC (30UL * 60UL)          // one average every 30 min, sent to the fridge screen
+#define RETENTION_SEC (14UL * 24UL * 3600UL)  // two weeks; the fridge screen deletes older windows (CLIMATE_KEEP_SEC there)
 #define PEND_MAX 40                           // 40 windows = 20 h kept while offline
 #define SEND_LIVE_READING 0                   // 1 = also PUT every reading to /bme/latest
 
@@ -423,63 +424,74 @@ void aggAdd(
 // SEND MINUTE HISTORY
 // ======================================================
 
+// The terminal does not write climate windows to Firebase itself. It hands
+// each finished window to the fridge screen ("CLIMATE:<csv>"). The screen is
+// linked to a household, saves it under users/<household>/climate/history and
+// answers "CLIMATE_OK:<window start>". Until that answer comes the window
+// stays in pend[] and is sent again.
+extern HardwareSerial PanelSerial;
+
+#define CLIMATE_RESEND_MS 20000
+
+uint32_t climateInFlight = 0;        // window start we are waiting on, 0 = none
+unsigned long climateSentAt = 0;
+
 void sendPending(int maxSends) {
-  while (
-    pendCount > 0 &&
-    maxSends-- > 0
+  (void)maxSends;
+
+  if (pendCount == 0)
+    return;
+
+  if (
+    climateInFlight == pend[0].ts &&
+    millis() - climateSentAt < CLIMATE_RESEND_MS
   ) {
-    char buf[200];
-
-    snprintf(
-      buf,
-      sizeof(buf),
-      "{\"ts\":%lu,\"t\":%.2f,\"tx\":%.2f,\"tn\":%.2f,\"h\":%.1f,\"hx\":%.1f,\"p\":%.1f,\"g\":%.1f,\"n\":%u}",
-      (unsigned long)pend[0].ts,
-      pend[0].t,
-      pend[0].tx,
-      pend[0].tn,
-      pend[0].h,
-      pend[0].hx,
-      pend[0].p,
-      pend[0].g,
-      (unsigned)pend[0].n
-    );
-
-    uint32_t ts = pend[0].ts;
-
-    int code =
-      fbSend(
-        "PUT",
-        "/bme/history/" +
-          String((unsigned long)ts),
-        String(buf)
-      );
-
-    Serial.printf(
-      "[FB] history %lu -> HTTP %d\n",
-      (unsigned long)ts,
-      code
-    );
-
-    if (code != 200)
-      return;
-
-    // Delete the window that just passed the retention age.
-    fbSend(
-      "DELETE",
-      "/bme/history/" +
-        String((unsigned long)(ts - RETENTION_SEC)),
-      ""
-    );
-
-    memmove(
-      &pend[0],
-      &pend[1],
-      sizeof(Rec) * (pendCount - 1)
-    );
-
-    pendCount--;
+    return;
   }
+
+  char buf[100];
+
+  snprintf(
+    buf,
+    sizeof(buf),
+    "CLIMATE:%lu,%.2f,%.2f,%.2f,%.1f,%.1f,%.1f,%.1f,%u",
+    (unsigned long)pend[0].ts,
+    pend[0].t,
+    pend[0].tx,
+    pend[0].tn,
+    pend[0].h,
+    pend[0].hx,
+    pend[0].p,
+    pend[0].g,
+    (unsigned)pend[0].n
+  );
+
+  PanelSerial.println(buf);
+
+  climateInFlight = pend[0].ts;
+  climateSentAt = millis();
+
+  Serial.printf(
+    "UART -> CrowPanel: climate window %lu\n",
+    (unsigned long)pend[0].ts
+  );
+}
+
+// The screen saved the window: drop it and send the next one.
+void climateAcked(uint32_t ts) {
+  if (pendCount == 0 || pend[0].ts != ts)
+    return;
+
+  memmove(
+    &pend[0],
+    &pend[1],
+    sizeof(Rec) * (pendCount - 1)
+  );
+
+  pendCount--;
+  climateInFlight = 0;
+
+  sendPending(1);
 }
 
 // ======================================================
@@ -1148,6 +1160,9 @@ void handlePanelUART() {
         }
         if (panelBuffer.startsWith("WIFI:")) {
           handleWiFiFromScreen(panelBuffer);
+        }
+        if (panelBuffer.startsWith("CLIMATE_OK:")) {
+          climateAcked((uint32_t)strtoul(panelBuffer.substring(11).c_str(), nullptr, 10));
         }
         if (panelBuffer == "SCAN_OK") {
           unackedScan = "";

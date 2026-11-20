@@ -4,6 +4,13 @@
       "$uid": {
         ".read": "auth != null && (auth.uid === $uid || data.child('members').child(auth.uid).exists() || root.child('devices').child(auth.uid).child('owner').val() === $uid)",
         ".write": "auth != null && (auth.uid === $uid || data.child('members').child(auth.uid).exists() || root.child('devices').child(auth.uid).child('owner').val() === $uid)",
+        "climate": {
+          "history": {
+            "$ts": {
+              ".validate": "newData.hasChildren(['ts','t','h']) && $ts.matches(/^[0-9]{10}$/)"
+            }
+          }
+        },
         "members": {
           "$member": {
             ".write": "auth != null && auth.uid === $member && (!newData.exists() || (newData.child('code').isString() && root.child('invites').child(newData.child('code').val()).child('household').val() === $uid && root.child('invites').child(newData.child('code').val()).child('expires').val() > now))"

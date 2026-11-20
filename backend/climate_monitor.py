@@ -54,6 +54,14 @@ def home(path=""):
     """Path inside the household, e.g. home("/fridge_items")."""
     return f"/users/{HOUSEHOLD}{path}"
 
+def climate_base():
+    """Where the 30-minute windows are: the household's own path, or the old
+    shared /bme until the boards are reflashed."""
+    own = home("/climate")
+    if db.reference(own + "/history").order_by_key().limit_to_first(1).get():
+        return own
+    return "/bme"
+
 def now_ts():
     return int(time.time())
 
@@ -94,7 +102,7 @@ def event(kind, msg):
 # ===================== DATA IN =====================
 def seed():
     start = now_ts() - 3 * 3600
-    recs = db.reference("/bme/history").order_by_key().start_at(str(start)).get() or {}
+    recs = db.reference(climate_base() + "/history").order_by_key().start_at(str(start)).get() or {}
     for k in sorted(recs):
         r = recs[k]
         if isinstance(r, dict) and "t" in r and "h" in r:
@@ -285,7 +293,8 @@ def check_items():
 # ===================== ROLLUPS / RETENTION / STATUS =====================
 def rollup_hourly():
     start = (now_ts() // 3600) * 3600 - 6 * 3600
-    recs = db.reference("/bme/history").order_by_key().start_at(str(start)).get() or {}
+    base = climate_base()
+    recs = db.reference(base + "/history").order_by_key().start_at(str(start)).get() or {}
     buckets = {}
     for k, r in recs.items():
         if isinstance(r, dict) and "t" in r and "h" in r:
@@ -305,11 +314,12 @@ def rollup_hourly():
             "g":  round(sum(r.get("g", 0) for r in rs) / n, 1),
         }
     if updates:
-        db.reference("/bme/hourly").update(updates)
+        db.reference(base + "/hourly").update(updates)
 
 def prune():
     cutoff = str(now_ts() - RETENTION_SEC)
-    for path in ("/bme/history", "/bme/hourly", home("/monitor/events")):
+    base = climate_base()
+    for path in (base + "/history", base + "/hourly", home("/monitor/events")):
         ref = db.reference(path)
         while True:
             old = ref.order_by_key().end_at(cutoff).limit_to_first(500).get()

@@ -1,10 +1,10 @@
 import 'dart:async';
 
-import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
 import '../screens/fridge_climate_screen.dart';
+import '../services/climate_history.dart';
 import '../theme/freshtrack.dart';
 import '../utils/climate.dart';
 import '../utils/food_keeper.dart';
@@ -20,8 +20,8 @@ Future<FoodKeeper>? _foodKeeper;
 /// Fridge temperature and humidity from the climate sensor, and which food
 /// may have spoiled if the fridge ran warm.
 ///
-/// Reads System 1's 30-minute averages from `bme/history`. Hidden until
-/// the sensor has reported at least once.
+/// Reads System 1's 30-minute averages from the household's
+/// `climate/history`. Hidden until the sensor has reported at least once.
 class FridgeConditionsCard extends StatefulWidget {
   const FridgeConditionsCard({
     super.key,
@@ -34,7 +34,8 @@ class FridgeConditionsCard extends StatefulWidget {
 
   final List<InventoryItem> items;
 
-  /// For tests; defaults to the last day or so of `bme/history`.
+  /// For tests; defaults to the last day or so of the household's
+  /// `climate/history`.
   final Stream<List<ClimateWindow>>? windows;
   final FoodKeeper? foodKeeper;
   final DateTime? now;
@@ -64,12 +65,7 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
     if (stream == null) {
       try {
         // 30-minute windows: 60 of them is the last 30 hours.
-        stream = FirebaseDatabase.instance
-            .ref('bme/history')
-            .orderByKey()
-            .limitToLast(60)
-            .onValue
-            .map((e) => windowsFromSnapshot(e.snapshot.value));
+        stream = climateHistory(60);
       } catch (_) {
         stream = null; // No Firebase (widget tests of other screens).
       }
