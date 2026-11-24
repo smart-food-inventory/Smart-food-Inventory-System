@@ -68,7 +68,7 @@ class Server:
 @pytest.fixture(autouse=True)
 def clean(monkeypatch):
     for k in ('AZURE_OPENAI_DEPLOYMENT', 'AZURE_OPENAI_FALLBACKS', 'OPENAI_API_KEY',
-              'OPENAI_MODEL', 'OPENAI_DAILY_LIMIT', 'GOOGLE_VISION_API_KEY'):
+              'OPENAI_MODEL', 'OPENAI_DAILY_LIMIT'):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv('AZURE_OPENAI_ENDPOINT', 'https://prof-res.openai.azure.com/')
     monkeypatch.setenv('AZURE_OPENAI_API_KEY', 'super-secret-key')

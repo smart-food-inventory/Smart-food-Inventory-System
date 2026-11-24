@@ -1,11 +1,8 @@
-"""Read the expiration date in a photo with a cloud service.
+"""Read the expiration date in a photo with Azure OpenAI (or plain OpenAI).
 
-Two services, tried in this order (whichever has a key set):
-
-1. OpenAI or Azure OpenAI. The model is asked for the expiration date only,
-   so it can tell BEST BY apart from MFG / LOT codes. It answers with one
-   line like "EXP 2026-11-07" (or "NONE"), which date_parser understands.
-2. Google Cloud Vision (GOOGLE_VISION_API_KEY): returns all text in the photo.
+The model is asked for the expiration date only, so it can tell BEST BY apart
+from MFG / LOT codes. It answers with one line like "EXP 2026-11-07" (or
+"NONE"), which date_parser understands. Google Vision is not used.
 
 Azure OpenAI (the class's resource):
     AZURE_OPENAI_ENDPOINT     https://<resource>.openai.azure.com/
@@ -20,7 +17,7 @@ Plain OpenAI instead: OPENAI_API_KEY (+ optional OPENAI_MODEL).
 
 Keys come from environment variables (Render > Environment, or a Codespaces
 secret). They are never stored in the code. Any failure raises RuntimeError
-so the caller can fall back to the next service / Tesseract.
+so the caller can fall back to Tesseract.
 
 Spending limit: OPENAI_DAILY_LIMIT calls per day (default 100), shared by the
 date reader and /produce. Past that, OpenAI is skipped until the next day
@@ -304,66 +301,15 @@ def read_text_openai(img, urlopen=urllib.request.urlopen) -> str:
     return '' if answer.upper().startswith('NONE') else answer
 
 
-# ---- Google Vision
-API_URL = 'https://vision.googleapis.com/v1/images:annotate?key={key}'
-
-
-def api_key() -> str:
-    return os.environ.get('GOOGLE_VISION_API_KEY', '').strip()
-
-
-def build_request(img) -> bytes:
-    """JSON body for one DOCUMENT_TEXT_DETECTION request (dense text mode)."""
-    ok, jpg = cv2.imencode('.jpg', img, [cv2.IMWRITE_JPEG_QUALITY, 90])
-    if not ok:
-        raise RuntimeError('Could not encode the photo')
-    return json.dumps({'requests': [{
-        'image': {'content': base64.b64encode(jpg.tobytes()).decode('ascii')},
-        'features': [{'type': 'DOCUMENT_TEXT_DETECTION'}],
-        'imageContext': {'languageHints': ['en', 'es']},
-    }]}).encode('utf-8')
-
-
-def read_text_vision(img, urlopen=urllib.request.urlopen) -> str:
-    """All text Vision finds in a BGR image (lines joined with newlines)."""
-    key = api_key()
-    if not key:
-        raise RuntimeError('GOOGLE_VISION_API_KEY is not set')
-    req = urllib.request.Request(API_URL.format(key=key), data=build_request(img),
-                                 headers={'Content-Type': 'application/json'})
-    try:
-        with urlopen(req, timeout=TIMEOUT) as resp:
-            data = json.load(resp)
-    except urllib.error.HTTPError as e:
-        detail = e.read()[:300].decode('utf-8', 'replace')
-        raise RuntimeError(f'Vision API HTTP {e.code}: {detail}') from None
-    except Exception as e:
-        raise RuntimeError(f'Vision API unreachable: {e}') from None
-
-    result = (data.get('responses') or [{}])[0]
-    if 'error' in result:
-        raise RuntimeError(f"Vision API error: {result['error'].get('message')}")
-    return result.get('fullTextAnnotation', {}).get('text', '')
-
-
 # ---- used by app.py
 def is_configured() -> bool:
-    return bool(openai_key() or api_key())
+    return bool(openai_key())
 
 
 def read_text(img, urlopen=urllib.request.urlopen) -> str:
-    """Text to search for the date: OpenAI first, then Google Vision."""
-    errors = []
-    if openai_key():
-        try:
-            text = read_text_openai(img, urlopen)
-            print(f'  [PHOTO] OpenAI ({active_deployment() or openai_model()}): {text!r}')
-            if text or not api_key():
-                return text
-        except RuntimeError as e:
-            print(f'  [PHOTO] {e}')
-            errors.append(str(e))
-    if api_key():
-        return read_text_vision(img, urlopen)
-    raise RuntimeError('; '.join(errors) or
-                       'GOOGLE_VISION_API_KEY / AZURE_OPENAI_API_KEY / OPENAI_API_KEY is not set')
+    """Text to search for the date, from Azure OpenAI (or OpenAI)."""
+    if not openai_key():
+        raise RuntimeError('AZURE_OPENAI_API_KEY / OPENAI_API_KEY is not set')
+    text = read_text_openai(img, urlopen)
+    print(f'  [PHOTO] OpenAI ({active_deployment() or openai_model()}): {text!r}')
+    return text

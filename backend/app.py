@@ -582,11 +582,11 @@ def ocr_photo(img):
             cloud_answered = True
             texts.append(text.replace('\n', ' / '))
             found = date_parser.find_expiration(text)
-            source = 'google_vision'
-            print(f"  [PHOTO] Vision: {text.replace(chr(10), ' / ')[:120]!r} -> {found} "
+            source = 'cloud_ai'
+            print(f"  [PHOTO] AI: {text.replace(chr(10), ' / ')[:120]!r} -> {found} "
                   f"({time.time() - started:.1f}s)", flush=True)
         except RuntimeError as e:
-            print(f"  [PHOTO] Vision failed, using Tesseract: {e} "
+            print(f"  [PHOTO] AI failed, using Tesseract: {e} "
                   f"({time.time() - started:.1f}s)", flush=True)
     # Tesseract is slow on a hosted server, so it only runs when the cloud
     # reader could not answer at all. A cloud answer of "no date" is trusted.
