@@ -80,7 +80,8 @@ LabelReadResult? _parseReadResult(
 
 /// Wakes the hosted OCR server. Render's free plan puts it to sleep after a
 /// while, and the first request after that can take up to a minute, so the
-/// Add Item screen calls this as soon as it opens. Never throws.
+/// app calls this when it starts and again when Add Item or Scan produce
+/// opens. Never throws.
 Future<void> warmUpLabelReader({http.Client? client}) async {
   final owned = client == null;
   final c = client ?? http.Client();
