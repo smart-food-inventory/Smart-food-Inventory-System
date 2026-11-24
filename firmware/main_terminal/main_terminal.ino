@@ -945,9 +945,10 @@ uint8_t *takeLabelPhoto(uint32_t &len) {
     return nullptr;
   }
   // The first frame lets exposure settle; the second one is kept.
+  // No DATE_BUSY here: SNAP only takes a photo for the screen to show, and the
+  // screen would read DATE_BUSY as "reading the date". The readers send it.
   digitalWrite(LED_PIN, HIGH);
   refocus();
-  PanelSerial.println("DATE_BUSY");
   delay(300);
   cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);   // quick frame: exposure settles
   delay(50);
@@ -1084,6 +1085,7 @@ String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
 
 // Takes a fresh photo and reads it (after a barcode scan, or PHOTO:).
 String readDateFromCamera() {
+  PanelSerial.println("DATE_BUSY");
   uint32_t len = 0;
   uint8_t *jpg = takeLabelPhoto(len);
   if (!jpg) return "";
