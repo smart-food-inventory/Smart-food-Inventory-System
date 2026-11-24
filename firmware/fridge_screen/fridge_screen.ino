@@ -2137,6 +2137,46 @@ void drawCard(LovyanGFX &g, const Item &it, int idx, int x, int y)
   addHit(bx - 6, y, bw + 18, CARD_H, HIT_EATEN, idx);
 }
 
+// "How full is it?" slider: Empty on the left, Full on the right, five stops.
+// idx is the FULLNESS_VALUES index (0 = Full ... 4 = Empty). The track's
+// touch area is registered as one hit; slideStop() turns a finger x into a stop.
+#define SLIDE_PAD 18                              // track inset from the hit edges
+
+void fullSlider(LovyanGFX &g, int x, int y, int w, int idx, uint8_t hitKind)
+{
+  int stop = 4 - idx;                             // 0 = empty ... 4 = full
+  int tx = x + SLIDE_PAD, tw = w - 2 * SLIDE_PAD, ty = y + 14;
+  g.fillSmoothRoundRect(tx, ty - 5, tw, 10, 5, C_FIELD);
+  int kx = tx + tw * stop / 4;
+  if (stop > 0) g.fillSmoothRoundRect(tx, ty - 5, kx - tx, 10, 5, C_GREEN);
+  for (int s = 0; s < 5; s++) {
+    int px = tx + tw * s / 4;
+    g.fillSmoothCircle(px, ty, 3, s <= stop ? (uint32_t)0xFFFFFF : C_BORDER);
+  }
+  g.fillSmoothCircle(kx, ty, 15, C_GREEN_DARK);
+  g.fillSmoothCircle(kx, ty, 6, (uint32_t)0xFFFFFF);
+
+  g.setTextDatum(textdatum_t::top_center);
+  for (int s = 0; s < 5; s++) {
+    bool sel = (s == stop);
+    g.setFont(sel ? &fonts::FreeSansBold12pt7b : &fonts::FreeSans12pt7b);
+    g.setTextColor(sel ? C_GREEN_DARK : C_MUTED);
+    g.drawString(FULLNESS_LABELS[4 - s], tx + tw * s / 4, ty + 22);
+  }
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(x, y - 8, w, 66, hitKind, 0);
+}
+
+// FULLNESS_VALUES index for a finger at fx on a slider hit area.
+int slideStop(const Hit *h, int fx)
+{
+  int tx = h->x + SLIDE_PAD, tw = h->w - 2 * SLIDE_PAD;
+  int stop = ((fx - tx) * 4 + tw / 2) / tw;       // nearest stop
+  if (stop < 0) stop = 0;
+  if (stop > 4) stop = 4;
+  return 4 - stop;
+}
+
 void chip(LovyanGFX &g, int x, int y, int w, int h, const char *label, bool sel,
           const lgfx::IFont *font = &fonts::FreeSansBold9pt7b)
 {
@@ -2324,15 +2364,11 @@ void drawAddSheet(LovyanGFX &g)
     addHit(24, ny, 752, 100, HIT_A_NAME, 0);
   }
 
-  // ---- fullness: label y 180, chips y 200..246 ----
+  // ---- fullness: label y 178, slider y 198..250 ----
   g.setFont(&fonts::FreeSansBold9pt7b);
   g.setTextColor(C_INK_SOFT);
   g.drawString("How full is it?", 24, 178);
-  for (int f = 0; f < 5; f++) {
-    int w = 146, x = 24 + f * (w + 5);
-    chip(g, x, 200, w, 46, FULLNESS_LABELS[f], f == addFull, &fonts::FreeSansBold12pt7b);
-    addHit(x, 196, w, 54, HIT_A_FULL, f);
-  }
+  fullSlider(g, 24, 198, 752, addFull, HIT_A_FULL);
 
   // ---- expiration: label y 258, row y 280..336, quick chips y 346..390 ----
   g.setFont(&fonts::FreeSansBold9pt7b);
@@ -2557,19 +2593,10 @@ void drawHome()
     g.setFont(&fonts::FreeSansBold9pt7b);
     g.setTextColor(C_INK_SOFT);
     g.drawString("How full is it?", sx + 24, sy + 116);
-    int ox = sx + 24;
-    for (int f = 0; f < 5; f++) {
-      bool sel = it.fullness == FULLNESS_VALUES[f];
-      int w = 86;
-      g.fillSmoothRoundRect(ox, sy + 134, w, 52, 14, sel ? C_GREEN_SOFT : C_FIELD);
-      if (sel) g.drawRoundRect(ox, sy + 134, w, 52, 14, C_GREEN);
-      g.setFont(&fonts::FreeSansBold12pt7b);
-      g.setTextColor(sel ? C_GREEN_DARK : C_INK_SOFT);
-      g.setTextDatum(textdatum_t::middle_center);
-      g.drawString(FULLNESS_LABELS[f], ox + w / 2, sy + 160);
-      addHit(ox, sy + 128, w, 64, HIT_FULL, f);
-      ox += w + 8;
-    }
+    int cur = 0;                                   // unknown counts as Full
+    for (int f = 0; f < 5; f++) if (it.fullness == FULLNESS_VALUES[f]) cur = f;
+    fullSlider(g, sx + 24, sy + 136, sw - 48, cur, HIT_FULL);
+    g.setTextDatum(textdatum_t::middle_center);
 
     g.fillSmoothRoundRect(sx + 24, sy + 220, sw - 48, 56, 14, C_GREEN);
     g.setFont(&fonts::FreeSansBold12pt7b);
@@ -2795,9 +2822,12 @@ void handleTap(int x, int y)
     case HIT_FULL:
       if (detailIdx >= 0) {
         Item &it = uiItems[detailIdx];
-        it.fullness = FULLNESS_VALUES[h->idx];  // show it right away
-        postAct(ACT_FULLNESS, it.key, FULLNESS_VALUES[h->idx]);
-        needRedraw = true;
+        const char *v = FULLNESS_VALUES[slideStop(h, x)];
+        if (it.fullness != v) {
+          it.fullness = v;                       // show it right away
+          postAct(ACT_FULLNESS, it.key, v);
+          needRedraw = true;
+        }
       }
       break;
     case HIT_D_CLOSE:
@@ -2833,7 +2863,7 @@ void handleTap(int x, int y)
       break;
     }
     case HIT_A_FULL:
-      addFull = h->idx;
+      addFull = slideStop(h, x);
       needRedraw = true;
       break;
     case HIT_A_QUICK:
@@ -3127,7 +3157,13 @@ void loop()
   } else if (down && millis() - lastSeen > 80) {
     down = false;
     int dx = lx - sx, dy = ly - sy;
-    if (st == NS_LINKED && detailIdx < 0 && !addOpen && abs(dx) > 90 && abs(dx) > abs(dy)) {
+    const Hit *start = hitAt(sx, sy);
+    bool onSlider = start && (start->kind == HIT_FULL || start->kind == HIT_A_FULL);
+    if (onSlider && abs(dy) < 80) {
+      // Tap or drag on the fullness slider: it moves once, where the finger
+      // lets go, so the slow panel only redraws one time.
+      handleTap(constrain(lx, (int)start->x, start->x + start->w - 1), sy);
+    } else if (st == NS_LINKED && detailIdx < 0 && !addOpen && abs(dx) > 90 && abs(dx) > abs(dy)) {
       page += (dx < 0) ? 1 : -1;               // swipe left = next page
       needRedraw = true;
     } else if (abs(dx) < 30 && abs(dy) < 30) {

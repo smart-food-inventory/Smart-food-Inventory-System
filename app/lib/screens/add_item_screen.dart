@@ -634,8 +634,6 @@ class _AddItemScreenState extends State<AddItemScreen> {
       const SizedBox(height: 12),
       _Section(
         title: 'How full is it?',
-        // Let the chips scroll to the card's edge.
-        clip: true,
         child: FullnessPicker(
           selected: _fullness,
           onChanged: (option) => setState(() => _fullness = option),
@@ -1746,19 +1744,15 @@ class _ProductPhoto extends StatelessWidget {
 
 /// White card around one part of the form, with an optional heading.
 class _Section extends StatelessWidget {
-  const _Section({required this.child, this.title, this.clip = false});
+  const _Section({required this.child, this.title});
 
   final Widget child;
   final String? title;
-
-  /// Clip to the card's rounded edge, for rows that scroll sideways.
-  final bool clip;
 
   @override
   Widget build(BuildContext context) {
     final heading = title;
     return Container(
-      clipBehavior: clip ? Clip.antiAlias : Clip.none,
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: Ft.card,
