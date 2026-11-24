@@ -3079,7 +3079,9 @@ void loop()
   // ---- an expiration date read by the camera ----
   if (dateBusySeen) {
     dateBusySeen = false;
-    if (addOpen && addType == 0 && !addReadingDate) {
+    // Ignored while the camera page waits for its photo (older main terminal
+    // firmware also sent DATE_BUSY for SNAP).
+    if (addOpen && addType == 0 && !addReadingDate && !camSnapping) {
       addReadingDate = true;  // started by the main terminal after a scan
       dateAskedAt = millis();
       needRedraw = true;
