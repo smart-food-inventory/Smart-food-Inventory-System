@@ -907,6 +907,8 @@ void sendImage(
 
 String pendingPhotoCode = "";
 bool photoPending = false;
+bool photoUseLast = false;     // PHOTO_LAST: read the photo the screen is showing
+bool snapPending = false;      // SNAP: take a photo for the screen to show
 unsigned long photoDueAt = 0;
 
 bool isIsoDate(const String &s) {
@@ -922,14 +924,64 @@ bool isIsoDate(const String &s) {
   return true;
 }
 
-// Photographs the label and posts it to SECRET_OCR_URL as the multipart
-// field "image" (the same request the phone app sends).
-// Returns the date as "YYYY-MM-DD", or "" when none was found.
-String readDateFromCamera() {
+// The last photo taken for the fridge screen's camera page (SNAP). The screen
+// shows it, then either asks for another one (SNAP again) or sends it to be
+// read (PHOTO_LAST). Kept in PSRAM; one at a time.
+uint8_t *lastPhoto = nullptr;
+uint32_t lastPhotoLen = 0;
+
+void dropLastPhoto() {
+  if (lastPhoto) free(lastPhoto);
+  lastPhoto = nullptr;
+  lastPhotoLen = 0;
+}
+
+// Refocuses and takes a 1280x720 photo of the label into PSRAM.
+// Returns the JPEG (caller frees it) and sets len, or nullptr.
+uint8_t *takeLabelPhoto(uint32_t &len) {
+  len = 0;
   if (!camOk) {
     Serial.println("[OCR] camera did not start");
-    return "";
+    return nullptr;
   }
+  // The first frame lets exposure settle; the second one is kept.
+  digitalWrite(LED_PIN, HIGH);
+  refocus();
+  PanelSerial.println("DATE_BUSY");
+  delay(300);
+  cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);   // quick frame: exposure settles
+  delay(50);
+  cam.takePicture(CAM_IMAGE_MODE_HD, CAM_IMAGE_PIX_FMT_JPG);     // 1280x720
+  uint32_t n = cam.getTotalLength();
+  if (n < 2000 || n > 600000) {
+    Serial.printf("[OCR] bad frame (%lu bytes)\n", (unsigned long)n);
+    return nullptr;
+  }
+  uint8_t *buf = (uint8_t *)ps_malloc(n);
+  if (!buf) {
+    Serial.println("[OCR] no memory for the photo");
+    return nullptr;
+  }
+  // readBuff takes at most 255 bytes per call.
+  uint32_t got = 0;
+  while (got < n) {
+    uint8_t piece = (n - got) > 128 ? 128 : (uint8_t)(n - got);
+    cam.readBuff(buf + got, piece);
+    got += piece;
+  }
+  if (buf[0] != 0xFF || buf[1] != 0xD8) {
+    Serial.println("[OCR] photo is not a JPEG");
+    free(buf);
+    return nullptr;
+  }
+  len = n;
+  return buf;
+}
+
+// Posts a JPEG to SECRET_OCR_URL as the multipart field "image" (the same
+// request the phone app sends).
+// Returns the date as "YYYY-MM-DD", or "" when none was found.
+String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
   String url = SECRET_OCR_URL;
   if (!url.length()) {
     Serial.println("[OCR] SECRET_OCR_URL is not set in secrets.h");
@@ -953,21 +1005,8 @@ String readDateFromCamera() {
     host = hostPort.substring(0, colon);
     port = hostPort.substring(colon + 1).toInt();
   }
-
-  // The first frame lets exposure settle; the second one is sent.
-  digitalWrite(LED_PIN, HIGH);
-  refocus();
-  PanelSerial.println("DATE_BUSY");
-  delay(300);
-  cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);   // quick frame: exposure settles
-  delay(50);
-  cam.takePicture(CAM_IMAGE_MODE_HD, CAM_IMAGE_PIX_FMT_JPG);     // 1280x720, sent to the OCR server
-  uint32_t len = cam.getTotalLength();
-  if (len < 2000 || len > 600000) {
-    Serial.printf("[OCR] bad frame (%lu bytes)\n", (unsigned long)len);
-    return "";
-  }
   Serial.printf("[OCR] photo %lu bytes -> %s\n", (unsigned long)len, url.c_str());
+  PanelSerial.println("DATE_BUSY");
 
   WiFiClientSecure secure;
   WiFiClient plain;
@@ -995,25 +1034,17 @@ String readDateFromCamera() {
   net->print("Connection: close\r\n\r\n");
   net->print(head);
 
-  // Stream the JPEG straight from the camera. readBuff takes at most 255
-  // bytes per call, so fill a 1 KB buffer in 128-byte pieces.
-  static uint8_t out[1024];
-  uint32_t left = len;
-  while (left > 0) {
-    size_t n = 0;
-    while (n < sizeof(out) && left > 0) {
-      uint8_t piece = left > 128 ? 128 : (uint8_t)left;
-      cam.readBuff(out + n, piece);
-      n += piece;
-      left -= piece;
-    }
-    static unsigned long upBeat = 0;
+  uint32_t sent = 0;
+  unsigned long upBeat = 0;
+  while (sent < len) {
+    size_t n = (len - sent) > 1024 ? 1024 : (len - sent);
     if (millis() - upBeat >= 1000) { upBeat = millis(); PanelSerial.println("DATE_BUSY"); }
-    if (net->write(out, n) != n) {
+    if (net->write(jpg + sent, n) != n) {
       Serial.println("[OCR] upload failed");
       net->stop();
       return "";
     }
+    sent += n;
   }
   net->print(tail);
 
@@ -1051,11 +1082,27 @@ String readDateFromCamera() {
   return isIsoDate(date) ? date : String("");
 }
 
+// Takes a fresh photo and reads it (after a barcode scan, or PHOTO:).
+String readDateFromCamera() {
+  uint32_t len = 0;
+  uint8_t *jpg = takeLabelPhoto(len);
+  if (!jpg) return "";
+  String date = readDateFromPhoto(jpg, len);
+  free(jpg);
+  return date;
+}
+
 // Reads the date and tells the fridge screen: DATE:<barcode>:<YYYY-MM-DD|NONE>
-void handlePhotoRequest(const String &code) {
+void handlePhotoRequest(const String &code, bool useLast) {
   PanelSerial.println("DATE_BUSY");
   Serial.println("[OCR] reading the date for " + (code.length() ? code : String("(no barcode)")));
-  String date = readDateFromCamera();
+  String date;
+  if (useLast && lastPhoto) {
+    date = readDateFromPhoto(lastPhoto, lastPhotoLen);   // the photo the screen showed
+  } else {
+    date = readDateFromCamera();
+  }
+  dropLastPhoto();
   String msg = "DATE:" + code + ":" + (date.length() ? date : String("NONE"));
   PanelSerial.println(msg);
   Serial.println("UART -> CrowPanel: " + msg);
@@ -1168,10 +1215,22 @@ void handlePanelUART() {
           unackedScan = "";
           Serial.printf("Screen got the scan (TX=GPIO%d RX=GPIO%d)\n", panelTx, panelRx);
         }
-        if (panelBuffer.startsWith("PHOTO:")) {
-          // "Read date" was tapped on the fridge screen.
+        if (panelBuffer == "SNAP") {
+          // The screen's camera page: take one photo for it to show.
+          snapPending = true;
+        }
+        if (panelBuffer.startsWith("PHOTO_LAST:")) {
+          // "Submit" on the screen: read the photo it just showed.
+          pendingPhotoCode = panelBuffer.substring(11);
+          pendingPhotoCode.trim();
+          photoUseLast = true;
+          photoPending = true;
+          photoDueAt = millis();
+        } else if (panelBuffer.startsWith("PHOTO:")) {
+          // Take a new photo and read it.
           pendingPhotoCode = panelBuffer.substring(6);
           pendingPhotoCode.trim();
+          photoUseLast = false;
           photoPending = true;
           photoDueAt = millis();
         }
@@ -1441,6 +1500,28 @@ void loop() {
         "<a href='/capture'>CAPTURE</a>"
       );
     }
+    else if (req.indexOf("/photo") >= 0) {
+      // The photo taken for the screen (SNAP), as it is.
+      if (lastPhoto) {
+        client.println("HTTP/1.1 200 OK");
+        client.println("Content-Type: image/jpeg");
+        client.println("Content-Length: " + String(lastPhotoLen));
+        client.println("Connection: close");
+        client.println();
+        uint32_t sent = 0;
+        while (sent < lastPhotoLen) {
+          size_t n = (lastPhotoLen - sent) > 2048 ? 2048 : (lastPhotoLen - sent);
+          client.write(lastPhoto + sent, n);
+          sent += n;
+        }
+        client.flush();
+      } else {
+        client.println("HTTP/1.1 404 Not Found");
+        client.println("Connection: close");
+        client.println();
+      }
+      client.stop();
+    }
     else if (req.indexOf("/preview") >= 0) {
       sendImage(client, 0);
       client.stop();
@@ -1459,8 +1540,18 @@ void loop() {
   // Barcode
   handleBarcode();
   // Expiration date photo (asked for by the screen, or after a scan)
+  if (snapPending) {
+    snapPending = false;
+    dropLastPhoto();
+    uint32_t len = 0;
+    lastPhoto = takeLabelPhoto(len);
+    lastPhotoLen = len;
+    PanelSerial.println(lastPhoto ? "SNAP_OK" : "SNAP_FAIL");
+    Serial.printf("UART -> CrowPanel: %s (%lu bytes)\n", lastPhoto ? "SNAP_OK" : "SNAP_FAIL",
+                  (unsigned long)len);
+  }
   if (photoPending && (long)(millis() - photoDueAt) >= 0) {
     photoPending = false;
-    handlePhotoRequest(pendingPhotoCode);
+    handlePhotoRequest(pendingPhotoCode, photoUseLast);
   }
 }
