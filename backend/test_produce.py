@@ -179,6 +179,29 @@ def test_probe_reports_each_deployment_and_caches(monkeypatch):
     assert len(srv.calls) == n + 3
 
 
+def test_probe_counts_a_model_router_token_limit_as_ok(monkeypatch):
+    # model-router can pick a model that needs more than the probe's 1 token
+    # and answers 400; the deployment is there, so it is reachable.
+    def router(req, timeout=None):
+        name = req.full_url.split('/deployments/')[1].split('/')[0]
+        if name != 'model-router-team':
+            raise http_error(404)
+        raise http_error(400, '{"error":{"message":"Could not finish the message because '
+                              'max_tokens or model output limit was reached."}}')
+    monkeypatch.setenv('AZURE_OPENAI_DEPLOYMENT', 'model-router-team')
+    data = cloud_ocr.status(True, router)
+    assert data['tried']['model-router-team'] == 'ok'
+    assert data['active_deployment'] == 'model-router-team'
+
+
+def test_probe_still_reports_other_400s():
+    def bad(req, timeout=None):
+        raise http_error(400, '{"error":{"message":"Invalid api-version"}}')
+    data = cloud_ocr.status(True, bad)
+    assert data['tried']['gpt-4.1-mini'].startswith('error: OpenAI HTTP 400')
+    assert data['active_deployment'] is None
+
+
 def test_probe_flag_reaches_status(monkeypatch, client):
     seen = []
     monkeypatch.setattr(cloud_ocr, 'status', lambda do_probe=False, **kw: seen.append(do_probe) or {})
