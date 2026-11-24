@@ -100,9 +100,11 @@ String pendingScan = "";          // barcode received from the main terminal, no
 String pendingDate = "";      // "YYYY-MM-DD" or "NONE" from the camera, not handled yet
 String pendingDateCode = "";  // barcode that date belongs to
 bool dateBusySeen = false;    // main terminal started reading a date
+volatile uint8_t snapReply = 0;  // camera page: 1 = SNAP_OK, 2 = SNAP_FAIL
 bool addReadingDate = false;  // waiting for the main terminal's camera
 uint32_t dateAskedAt = 0;
 #define DATE_TIMEOUT_MS 80000UL
+#define SNAP_TIMEOUT_MS 20000UL       // Take photo: SNAP_OK and the download
 
 // ----------------------------------------------------------------- colours
 // FreshTrack palette (app/lib/theme/freshtrack.dart)
@@ -333,6 +335,9 @@ void handleUART()
             pendingDate.trim();
           }
           lastHeartbeatReceived = millis();
+        } else if (uartMessage == "SNAP_OK" || uartMessage == "SNAP_FAIL") {
+          lastHeartbeatReceived = millis();
+          snapReply = (uartMessage == "SNAP_OK") ? 1 : 2;
         } else if (uartMessage.startsWith("MAINIP:")) {
           lastHeartbeatReceived = millis();
           setMainIp(uartMessage.substring(7));
@@ -1731,7 +1736,7 @@ int connectSaved()
 #define HIT_A_READ 22
 #define HIT_C_CAPTURE 23
 #define HIT_C_BACK    24
-#define HIT_C_FOCUS   25
+#define HIT_C_SUBMIT  25
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -1795,11 +1800,17 @@ uint8_t *addImg = nullptr;     // product photo shown on the sheet (JPEG in PSRA
 size_t   addImgLen = 0;
 void clearAddImg() { if (addImg) free(addImg); addImg = nullptr; addImgLen = 0; }
 
-// ---- live camera view (for reading the date) ----
-// The main terminal tells us its IP (MAINIP:x.x.x.x); previewTask fetches
-// http://<ip>/preview (320x240 JPEG) over Wi-Fi while the camera view is open.
+// ---- camera page (for reading the date) ----
+// No live video: the panel redraws too slowly for it to look right. Take photo
+// sends SNAP; the main terminal takes one 1280x720 photo and answers SNAP_OK,
+// then previewTask fetches it once from http://<ip>/photo. The page shows the
+// still with Retake (SNAP again) and Submit (PHOTO_LAST:<barcode>, which reads
+// that same photo). The main terminal tells us its IP as MAINIP:x.x.x.x.
 bool     camOpen = false;
-volatile bool previewWanted = false;
+bool     camSnapping = false;            // waiting for SNAP_OK and the photo
+uint32_t snapAskedAt = 0;
+volatile bool photoFetchFailed = false;
+volatile bool previewWanted = false;     // fetch /photo once
 char     mainIpBuf[20] = "";             // guarded by dataMutex
 uint8_t *previewNew = nullptr;           // newest frame from previewTask (guarded)
 size_t   previewNewLen = 0;
@@ -1817,10 +1828,33 @@ void setMainIp(String ip)
   xSemaphoreGive(dataMutex);
 }
 
+void clearCamPhoto()
+{
+  if (previewImg) free(previewImg);
+  previewImg = nullptr;
+  previewLen = 0;
+}
+
 void closeCamView()
 {
   camOpen = false;
+  camSnapping = false;
   previewWanted = false;
+  clearCamPhoto();
+}
+
+// Asks the main terminal for a new photo (Take photo / Retake).
+void askForPhoto()
+{
+  clearCamPhoto();
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  if (previewNew) { free(previewNew); previewNew = nullptr; previewNewLen = 0; }
+  xSemaphoreGive(dataMutex);
+  snapReply = 0;
+  photoFetchFailed = false;
+  camSnapping = true;
+  snapAskedAt = millis();
+  MainESP32Serial.println("SNAP");
 }
 
 void previewTask(void *)
@@ -1836,16 +1870,17 @@ void previewTask(void *)
     }
     WiFiClient c;
     HTTPClient h;
-    if (h.begin(c, String("http://") + ip + "/preview")) {
-      h.setTimeout(4000);
+    bool ok = false;
+    if (h.begin(c, String("http://") + ip + "/photo")) {
+      h.setTimeout(6000);
       int code = h.GET();
       int size = h.getSize();
-      if (code == 200 && size > 100 && size < 80000) {
+      if (code == 200 && size > 100 && size < 600000) {
         uint8_t *buf = (uint8_t *)ps_malloc(size);
         if (buf) {
           WiFiClient *st = h.getStreamPtr();
           size_t got = 0;
-          uint32_t until = millis() + 4000;
+          uint32_t until = millis() + 8000;
           while (got < (size_t)size && (int32_t)(until - millis()) > 0) {
             int n = st->available();
             if (n > 0) got += st->readBytes(buf + got, std::min((size_t)n, (size_t)size - got));
@@ -1857,6 +1892,7 @@ void previewTask(void *)
             previewNew = buf;
             previewNewLen = got;
             xSemaphoreGive(dataMutex);
+            ok = true;
           } else {
             free(buf);
           }
@@ -1864,7 +1900,8 @@ void previewTask(void *)
       }
       h.end();
     }
-    vTaskDelay(pdMS_TO_TICKS(60));
+    previewWanted = false;                 // one photo, not a stream
+    if (!ok) photoFetchFailed = true;
   }
 }
 int    addFull = 0;              // index into FULLNESS_VALUES
@@ -2189,90 +2226,121 @@ void chip(LovyanGFX &g, int x, int y, int w, int h, const char *label, bool sel,
   g.setTextDatum(textdatum_t::top_left);
 }
 
-// Full-screen camera view: live picture on the left, big buttons on the right.
-void drawCamView(LovyanGFX &g)
+// Camera pop-up for reading the date: a white card over the Add page with one
+// still photo and big buttons. No live video (the panel redraws too slowly
+// for it to look right).
+void popBtn(LovyanGFX &g, int x, int y, int w, int h, const char *label, uint32_t bg,
+            uint32_t fg, const lgfx::IFont *font, uint8_t hit)
 {
-  g.fillScreen(C_INK);
-  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);
+  g.fillSmoothRoundRect(x, y, w, h, 14, bg);
+  g.setFont(font);
+  g.setTextColor(fg);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString(label, x + w / 2, y + h / 2 + 1);
+  g.setTextDatum(textdatum_t::top_left);
+  if (hit) addHit(x - 6, y - 6, w + 12, h + 12, hit, 0);
+}
 
-  // live picture: 320x240 shown at 1.6x = 512x384
-  const int px = 16, py = 48, pw = 512, ph = 384;
-  g.fillRect(px, py, pw, ph, (uint32_t)0x000000);
-  char ip[20];
-  xSemaphoreTake(dataMutex, portMAX_DELAY);
-  memcpy(ip, mainIpBuf, sizeof(ip));
-  xSemaphoreGive(dataMutex);
-  if (previewImg && previewLen) {
+void drawCamPopup(LovyanGFX &g)
+{
+  g.fillRectAlpha(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 110, C_INK);   // dim the Add page
+  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);       // nothing behind is tappable
+
+  const int cx = 72, cy = 55, cw = 656, ch = 370;
+  g.fillSmoothRoundRect(cx, cy, cw, ch, 24, C_CARD);
+
+  // header + close
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Read the date", cx + 24, cy + 38);
+  g.fillSmoothCircle(cx + cw - 40, cy + 38, 20, C_FIELD);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor(C_INK_SOFT);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString("X", cx + cw - 40, cy + 39);
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(cx + cw - 76, cy, 76, 76, HIT_C_BACK, 0);
+
+  // photo: 1280x720 at 0.3 = 384x216
+  const int px = cx + 24, py = cy + 76, pw = 384, ph = 216;
+  bool havePhoto = previewImg && previewLen;
+  g.fillSmoothRoundRect(px, py, pw, ph, 14, C_FIELD);
+  if (havePhoto) {
     g.setClipRect(px, py, pw, ph);
-    g.drawJpg(previewImg, previewLen, px, py, pw, ph, 0, 0, 1.6f, 1.6f);
+    g.drawJpg(previewImg, previewLen, px, py, pw, ph, 0, 0, 0.3f, 0.3f);
     g.clearClipRect();
+    g.drawRoundRect(px, py, pw, ph, 14, C_BORDER);
   } else {
-    g.setFont(&fonts::FreeSansBold12pt7b);
-    g.setTextColor(C_MUTED_LT);
     g.setTextDatum(textdatum_t::middle_center);
-    g.drawString(ip[0] ? "Starting the camera..." : "Waiting for the camera board's Wi-Fi...",
-                 px + pw / 2, py + ph / 2);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.drawString(camSnapping ? "Taking the photo..." : "No photo yet", px + pw / 2, py + ph / 2 - 12);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.drawString(camSnapping ? "Hold the item still" : "It will show up here", px + pw / 2, py + ph / 2 + 18);
     g.setTextDatum(textdatum_t::top_left);
   }
-  // aiming box in the middle
-  g.drawRoundRect(px + 96, py + 112, pw - 192, ph - 224, 10, C_GREEN);
-  g.drawRoundRect(px + 97, py + 113, pw - 194, ph - 226, 9, C_GREEN);
-  addHit(px, py, pw, ph, HIT_C_FOCUS, 0);
 
-  g.setFont(&fonts::FreeSansBold12pt7b);
-  g.setTextColor((uint32_t)0xFFFFFF);
-  g.setTextDatum(textdatum_t::middle_left);
-  g.drawString("Camera", px, 24);
-  g.setFont(&fonts::FreeSans9pt7b);
-  g.setTextColor(C_MUTED_LT);
-  g.drawString("Tap the picture to refocus", px + 110, 25);
-
-  // right panel
-  const int rx = 544, rw = 240;
-  g.setFont(&fonts::FreeSansBold12pt7b);
-  g.setTextColor((uint32_t)0xFFFFFF);
-  g.drawString("Read the date", rx, 64);
-  g.setFont(&fonts::FreeSans9pt7b);
-  g.setTextColor(C_MUTED_LT);
-  g.drawString("Put the printed date", rx, 100);
-  g.drawString("inside the green box,", rx, 122);
-  g.drawString("about 10-15 cm away.", rx, 144);
-
-  String status = addReadingDate ? String("Reading the date...") : addMsg;
-  if (status.length()) {
+  // under the photo: tip, or what went wrong
+  int ty = py + ph + 14;
+  if (addMsg.length()) {
     g.setFont(&fonts::FreeSansBold9pt7b);
-    g.setTextColor(addReadingDate ? C_GREEN_SOFT : C_WARN_SOFT);
-    // wrap into up to 4 lines of ~26 characters
-    int y = 186;
-    String rest = status;
-    for (int line = 0; line < 4 && rest.length(); line++) {
-      int cut = rest.length() <= 26 ? rest.length() : rest.lastIndexOf(' ', 26);
-      if (cut <= 0) cut = std::min((int)rest.length(), 26);
-      g.drawString(rest.substring(0, cut).c_str(), rx, y);
+    g.setTextColor(C_DANGER);
+    String rest = addMsg;
+    for (int line = 0; line < 3 && rest.length(); line++) {
+      int cut = rest.length() <= 44 ? rest.length() : rest.lastIndexOf(' ', 44);
+      if (cut <= 0) cut = std::min((int)rest.length(), 44);
+      g.drawString(rest.substring(0, cut).c_str(), px, ty);
       rest = rest.substring(cut);
       rest.trim();
-      y += 24;
+      ty += 22;
     }
+  } else {
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.drawString("Hold the printed date 10-15 cm from the camera,", px, ty);
+    g.drawString("in the middle of the picture.", px, ty + 22);
   }
 
-  g.fillSmoothRoundRect(rx, 300, rw, 84, 18, addReadingDate ? C_INK_SOFT : C_GREEN);
-  g.setFont(&fonts::FreeSansBold18pt7b);
-  g.setTextColor((uint32_t)0xFFFFFF);
-  g.setTextDatum(textdatum_t::middle_center);
-  g.drawString(addReadingDate ? "Reading..." : "Capture", rx + rw / 2, 342);
-  if (!addReadingDate) addHit(rx - 8, 292, rw + 16, 100, HIT_C_CAPTURE, 0);
-
-  g.fillSmoothRoundRect(rx, 400, rw, 64, 16, C_INK_SOFT);
+  // right column
+  const int rx = px + pw + 20, rw = cx + cw - 24 - rx;
+  const char *title = addReadingDate ? "Reading the date"
+                    : havePhoto      ? "Is the date clear?"
+                    : camSnapping    ? "One moment"
+                                     : "Take a photo";
   g.setFont(&fonts::FreeSansBold12pt7b);
-  g.drawString("Back", rx + rw / 2, 432);
-  addHit(rx - 8, 392, rw + 16, 80, HIT_C_BACK, 0);
-  g.setTextDatum(textdatum_t::top_left);
+  g.setTextColor(C_INK);
+  g.drawString(title, rx, py + 4);
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  if (addReadingDate) {
+    g.drawString("This takes a few", rx, py + 38);
+    g.drawString("seconds.", rx, py + 58);
+  } else if (havePhoto) {
+    g.drawString("Submit to read it, or", rx, py + 38);
+    g.drawString("Retake if it's blurry.", rx, py + 58);
+  } else if (!camSnapping) {
+    g.drawString("Point the date at", rx, py + 38);
+    g.drawString("the camera first.", rx, py + 58);
+  }
+
+  const int by = py + 110;
+  if (addReadingDate) {
+    popBtn(g, rx, by, rw, 68, "Reading...", C_FIELD, C_MUTED, &fonts::FreeSansBold12pt7b, 0);
+  } else if (havePhoto) {
+    popBtn(g, rx, by, rw, 68, "Submit", C_GREEN, (uint32_t)0xFFFFFF, &fonts::FreeSansBold18pt7b, HIT_C_SUBMIT);
+    popBtn(g, rx, by + 80, rw, 56, "Retake", C_FIELD, C_INK_SOFT, &fonts::FreeSansBold12pt7b, HIT_C_CAPTURE);
+  } else if (camSnapping) {
+    popBtn(g, rx, by, rw, 68, "Taking...", C_FIELD, C_MUTED, &fonts::FreeSansBold12pt7b, 0);
+  } else {
+    popBtn(g, rx, by, rw, 68, "Take photo", C_GREEN, (uint32_t)0xFFFFFF, &fonts::FreeSansBold12pt7b, HIT_C_CAPTURE);
+  }
 }
 
 // Add-to-fridge page: uses the whole screen so every button is big enough.
 void drawAddSheet(LovyanGFX &g)
 {
-  if (camOpen) { drawCamView(g); return; }
 
   g.fillScreen(C_CARD);
   addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);     // nothing behind is tappable
@@ -2435,6 +2503,8 @@ void drawAddSheet(LovyanGFX &g)
   g.setTextDatum(textdatum_t::top_left);
   addHit(20, 412, 228, 68, HIT_A_CANCEL, 0);
   addHit(252, 412, 528, 68, HIT_A_SAVE, 0);
+
+  if (camOpen) drawCamPopup(g);
 }
 
 void drawHome()
@@ -2891,23 +2961,25 @@ void handleTap(int x, int y)
       needRedraw = true;
       break;
     case HIT_A_READ:
-      // Open the live camera view; the date is read when Capture is tapped.
+      // Open the camera page; nothing is taken until Take photo is tapped.
       if (!addReadingDate) {
+        closeCamView();
         camOpen = true;
-        previewWanted = true;
         addMsg = "";
-        MainESP32Serial.println("FOCUS");
         needRedraw = true;
       }
       break;
-    case HIT_C_FOCUS:
-      if (!addReadingDate) MainESP32Serial.println("FOCUS");
+    case HIT_C_CAPTURE:                      // Take photo / Retake
+      if (!addReadingDate && !camSnapping) {
+        askForPhoto();
+        addMsg = "";
+        needRedraw = true;
+      }
       break;
-    case HIT_C_CAPTURE:
-      if (!addReadingDate) {
-        // The main terminal photographs the label and answers DATE:<code>:<date>
-        previewWanted = false;               // the camera is busy with the real photo
-        MainESP32Serial.println("PHOTO:" + addBarcode);
+    case HIT_C_SUBMIT:
+      if (!addReadingDate && !camSnapping && previewImg) {
+        // The main terminal reads the photo shown here and answers DATE:<code>:<date>
+        MainESP32Serial.println("PHOTO_LAST:" + addBarcode);
         addReadingDate = true;
         dateAskedAt = millis();
         addMsg = "";
@@ -3014,13 +3086,26 @@ void loop()
     }
     if (addReadingDate) dateAskedAt = millis();
   }
-  if (camOpen) {
+  if (camOpen && camSnapping) {
+    if (snapReply == 1) {                    // photo taken: fetch it once
+      snapReply = 0;
+      previewWanted = true;
+    } else if (snapReply == 2 || photoFetchFailed ||
+               millis() - snapAskedAt > SNAP_TIMEOUT_MS) {
+      snapReply = 0;
+      photoFetchFailed = false;
+      previewWanted = false;
+      camSnapping = false;
+      addMsg = "Couldn't take the photo. Tap Take photo to try again.";
+      needRedraw = true;
+    }
     xSemaphoreTake(dataMutex, portMAX_DELAY);
     if (previewNew) {
-      if (previewImg) free(previewImg);
+      clearCamPhoto();
       previewImg = previewNew;
       previewLen = previewNewLen;
       previewNew = nullptr;
+      camSnapping = false;
       needRedraw = true;
     }
     xSemaphoreGive(dataMutex);
@@ -3044,7 +3129,7 @@ void loop()
         toastUntil = millis() + 4000;
         closeCamView();                       // back to the form with the date filled in
       }
-      if (camOpen) previewWanted = true;     // not read: keep aiming and try again
+      if (camOpen) clearCamPhoto();          // not read: take another photo
       needRedraw = true;
     }
   }
@@ -3054,13 +3139,13 @@ void loop()
     uint32_t now = millis();
     if (now - dateAskedAt > 15000 && now - lastHeartbeatReceived > 15000) {
       addReadingDate = false;
-      addMsg = "The camera stopped answering. Tap Read date to try again, or pick the date.";
-      if (camOpen) previewWanted = true;
+      addMsg = "The camera stopped answering. Take another photo, or pick the date.";
+      if (camOpen) clearCamPhoto();
       needRedraw = true;
     } else if (now - dateAskedAt > DATE_TIMEOUT_MS) {
       addReadingDate = false;
       addMsg = "No answer from the camera. Pick the date below.";
-      if (camOpen) previewWanted = true;
+      if (camOpen) clearCamPhoto();
       needRedraw = true;
     }
   }
