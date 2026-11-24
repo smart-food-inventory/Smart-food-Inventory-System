@@ -23,7 +23,7 @@ Hosting it gives it one HTTPS address that works from any network.
      counted together for dates and produce photos.
    - `OCR_TOKEN`: any long random string (optional). If set, the app and the
      ESP32 must send the same value (`/ocr` and `/produce`).
-   - Google Vision is not used any more (billing is closed).
+   - Google Vision was removed; the date reader and /produce only use Azure.
 4. When it is live, open `https://<your-service>.onrender.com/health`. It
    should say `"Server is running"`.
 

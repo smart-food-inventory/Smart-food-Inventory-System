@@ -1,4 +1,4 @@
-"""Tests for cloud_ocr with the Google API mocked out (no key or network needed)."""
+"""Tests for the date reader in cloud_ocr with Azure mocked out (no key or network needed)."""
 import io
 import json
 import urllib.error
@@ -19,43 +19,55 @@ class FakeResponse(io.BytesIO):
         return False
 
 
-def fake_urlopen(payload):
+def fake_azure(answer):
+    """Azure chat completions that always answers `answer`."""
     def _open(req, timeout):
+        assert '/openai/deployments/' in req.full_url
+        assert req.headers.get('Api-key') == 'test-key'
         body = json.loads(req.data)
-        assert body['requests'][0]['features'][0]['type'] == 'DOCUMENT_TEXT_DETECTION'
-        assert 'key=test-key' in req.full_url
-        return FakeResponse(json.dumps(payload).encode())
+        assert body['messages'][0]['content'][1]['type'] == 'image_url'
+        reply = {'model': 'gpt-4.1-mini', 'choices': [{'message': {'content': answer}}],
+                 'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}
+        return FakeResponse(json.dumps(reply).encode())
     return _open
 
 
-def test_reads_full_text(monkeypatch):
-    monkeypatch.setenv('GOOGLE_VISION_API_KEY', 'test-key')
-    payload = {'responses': [{'fullTextAnnotation': {'text': 'BEST BY\nOCT 20 2026\n'}}]}
-    assert cloud_ocr.read_text(IMG, urlopen=fake_urlopen(payload)) == 'BEST BY\nOCT 20 2026\n'
+@pytest.fixture(autouse=True)
+def azure(monkeypatch):
+    for k in ('AZURE_OPENAI_DEPLOYMENT', 'AZURE_OPENAI_FALLBACKS', 'OPENAI_API_KEY',
+              'OPENAI_DAILY_LIMIT'):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv('AZURE_OPENAI_ENDPOINT', 'https://class.openai.azure.com/')
+    monkeypatch.setenv('AZURE_OPENAI_API_KEY', 'test-key')
+    cloud_ocr._active = ''
+    cloud_ocr._tried.clear()
+    cloud_ocr._day, cloud_ocr._count = '', 0
 
 
-def test_no_text_is_empty_string(monkeypatch):
-    monkeypatch.setenv('GOOGLE_VISION_API_KEY', 'test-key')
-    assert cloud_ocr.read_text(IMG, urlopen=fake_urlopen({'responses': [{}]})) == ''
+def test_reads_the_date_line():
+    assert cloud_ocr.read_text(IMG, urlopen=fake_azure('EXP 2026-10-20')) == 'EXP 2026-10-20'
+
+
+def test_none_is_empty_string():
+    assert cloud_ocr.read_text(IMG, urlopen=fake_azure('NONE')) == ''
 
 
 def test_missing_key_raises(monkeypatch):
-    monkeypatch.delenv('GOOGLE_VISION_API_KEY', raising=False)
+    monkeypatch.delenv('AZURE_OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('AZURE_OPENAI_ENDPOINT', raising=False)
     assert not cloud_ocr.is_configured()
     with pytest.raises(RuntimeError, match='not set'):
         cloud_ocr.read_text(IMG)
 
 
-def test_api_error_raises(monkeypatch):
-    monkeypatch.setenv('GOOGLE_VISION_API_KEY', 'test-key')
-    payload = {'responses': [{'error': {'message': 'API key not valid'}}]}
-    with pytest.raises(RuntimeError, match='API key not valid'):
-        cloud_ocr.read_text(IMG, urlopen=fake_urlopen(payload))
+def test_google_vision_key_is_ignored(monkeypatch):
+    monkeypatch.delenv('AZURE_OPENAI_API_KEY', raising=False)
+    monkeypatch.delenv('AZURE_OPENAI_ENDPOINT', raising=False)
+    monkeypatch.setenv('GOOGLE_VISION_API_KEY', 'old-key')
+    assert not cloud_ocr.is_configured()
 
 
-def test_network_failure_raises(monkeypatch):
-    monkeypatch.setenv('GOOGLE_VISION_API_KEY', 'test-key')
-
+def test_network_failure_raises():
     def boom(req, timeout):
         raise urllib.error.URLError('no route')
     with pytest.raises(RuntimeError, match='unreachable'):
