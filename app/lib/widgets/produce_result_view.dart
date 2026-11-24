@@ -150,7 +150,10 @@ class ProduceResultView extends StatelessWidget {
               children: [
                 const Text('How full is it?', style: Ft.sectionTitle),
                 const SizedBox(height: 6),
-                FullnessPicker(selected: fullness, onChanged: onFullnessChanged!),
+                FullnessPicker(
+                  selected: fullness,
+                  onChanged: onFullnessChanged!,
+                ),
               ],
             ),
           ),
