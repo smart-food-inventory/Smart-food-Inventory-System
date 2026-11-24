@@ -55,6 +55,16 @@ struct Item
   int    days;         // days until expiry (valid when hasDays)
 };
 
+// One 30-minute climate window kept for the header and the warm warning.
+// Declared up here because the Arduino builder puts function prototypes
+// (latestClimate() returns one) above the first function.
+struct ClimPt
+{
+  uint32_t ts;
+  float t;
+  float h;
+};
+
 struct Hit
 {
   int16_t x, y, w, h;
@@ -779,6 +789,56 @@ int readOwner(String &owner)
 }
 
 // Takes one climate window from the terminal: ts,t,tx,tn,h,hx,p,g,n
+// ---- fridge conditions shown on the screen ----
+// The last few 30-minute windows (newest last), kept on the screen so the
+// header can show the temperature and the home page can warn when it runs warm.
+// UI thread only (filled from handleUART).
+#define FRIDGE_SAFE_MAX_C 4.4f            // 40 F, the USDA limit (same as the app)
+#define CLIM_KEEP 8
+ClimPt climPts[CLIM_KEEP];
+int    climN = 0;
+extern bool needRedraw;
+
+void rememberClimate(uint32_t ts, float t, float h)
+{
+  for (int i = 0; i < climN; i++) if (climPts[i].ts == ts) return;   // sent again
+  if (climN == CLIM_KEEP) {
+    if (ts < climPts[0].ts) return;                                  // older than all
+    for (int i = 1; i < climN; i++) climPts[i - 1] = climPts[i];
+    climN--;
+  }
+  int at = climN;
+  while (at > 0 && climPts[at - 1].ts > ts) { climPts[at] = climPts[at - 1]; at--; }
+  climPts[at] = {ts, t, h};
+  climN++;
+  needRedraw = true;
+}
+
+// The newest window, if it is from the last 2 hours.
+const ClimPt *latestClimate()
+{
+  if (!climN) return nullptr;
+  time_t now = time(nullptr);
+  if (now > 1700000000 && (uint32_t)now - climPts[climN - 1].ts > 2 * 3600) return nullptr;
+  return &climPts[climN - 1];
+}
+
+// Minutes the fridge has been above 40 F, counting back from the newest
+// window over back-to-back warm windows. 0 when it is fine now.
+int warmMinutes()
+{
+  if (!latestClimate()) return 0;
+  int n = 0;
+  for (int i = climN - 1; i >= 0; i--) {
+    if (climPts[i].t <= FRIDGE_SAFE_MAX_C) break;
+    if (i < climN - 1 && climPts[i + 1].ts - climPts[i].ts > 1800 + 300) break;   // a gap
+    n++;
+  }
+  return n * 30;
+}
+
+int toF(float c) { return (int)lroundf(c * 9.0f / 5.0f + 32.0f); }
+
 void queueClimate(const String &csv)
 {
   float v[9];
@@ -794,6 +854,7 @@ void queueClimate(const String &csv)
   if (n != 9) return;
   uint32_t ts = (uint32_t)strtoul(csv.c_str(), nullptr, 10);
   if (ts < 1700000000UL) return;
+  rememberClimate(ts, v[1], v[4]);
 
   char buf[160];
   snprintf(buf, sizeof(buf),
@@ -2082,6 +2143,25 @@ void typeIcon(LovyanGFX &g, const String &type, int cx, int cy, uint32_t fg)
 }
 
 // ================================================================= screens
+// Draws "<before><n>°F<after>" with middle-left datum (the fonts have no ° sign,
+// so it is a small circle). Returns the x after the text.
+int drawTempF(LovyanGFX &g, const String &before, int f, const String &after, int x, int y,
+              uint32_t color)
+{
+  g.setTextColor(color);
+  g.setTextDatum(textdatum_t::middle_left);
+  String a = before + String(f);
+  g.drawString(a.c_str(), x, y);
+  x += g.textWidth(a.c_str());
+  int r = g.fontHeight() >= 24 ? 4 : 3;
+  g.drawCircle(x + r + 1, y - g.fontHeight() / 3, r, color);
+  g.drawCircle(x + r + 1, y - g.fontHeight() / 3, r - 1, color);
+  x += 2 * r + 4;
+  String b = "F" + after;
+  g.drawString(b.c_str(), x, y);
+  return x + g.textWidth(b.c_str());
+}
+
 void drawHeader(LovyanGFX &g, bool showSettings)
 {
   drawLogo(g, 20, 14, 40);
@@ -2106,6 +2186,15 @@ void drawHeader(LovyanGFX &g, bool showSettings)
     g.setTextColor(C_INK_SOFT);
     g.setTextDatum(textdatum_t::middle_right);
     g.drawString(buf, showSettings ? 640 : 780, 34);
+  }
+
+  // fridge temperature (the last 30-minute average from the sensor)
+  if (const ClimPt *c = latestClimate()) {
+    bool warm = c->t > FRIDGE_SAFE_MAX_C;
+    g.fillSmoothRoundRect(256, 14, 150, 40, 20, warm ? C_WARN_SOFT : C_GREEN_SOFT);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    drawTempF(g, "", toF(c->t), "  " + String((int)lroundf(c->h)) + "%", 272, 35,
+              warm ? C_WARN : C_GREEN_DARK);
   }
 
   if (showSettings) {
@@ -2615,9 +2704,31 @@ void drawHome()
     if (needsAttention(it)) attention++;
   }
   int freshPct = total ? (int)lround((total - attention) * 100.0 / total) : 100;
-  statCard(g, 16, 66, 248, 52, String(total), "TOTAL ITEMS", C_CARD, C_INK, C_GREEN_DARK);
-  statCard(g, 276, 66, 248, 52, String(attention), "EXPIRING SOON", C_WARN_SOFT, C_WARN, C_WARN);
-  statCard(g, 536, 66, 248, 52, String(freshPct) + "%", "FRESH SCORE", C_GREEN_SOFT, C_GREEN_DARK, C_GREEN);
+  int warm = warmMinutes();
+  if (warm > 0) {
+    // The fridge is above 40 F: this replaces the stats until it cools down.
+    // USDA: perishable food above 40 F for more than 2 hours is not safe.
+    bool danger = warm >= 120;
+    uint32_t fg = danger ? C_DANGER : C_WARN, bg = danger ? C_DANGER_SFT : C_WARN_SOFT;
+    g.fillSmoothRoundRect(16, 66, 768, 52, 16, bg);
+    g.fillSmoothRoundRect(30, 80, 6, 24, 3, fg);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(fg);
+    char hbuf[16];
+    if (warm < 60) snprintf(hbuf, sizeof(hbuf), "%d min", warm);
+    else if (warm % 60) snprintf(hbuf, sizeof(hbuf), "%.1f h", warm / 60.0f);
+    else snprintf(hbuf, sizeof(hbuf), "%d h", warm / 60);
+    String hours = hbuf;
+    drawTempF(g, "Fridge above ", 40, " for " + hours, 48, 92, fg);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextDatum(textdatum_t::middle_right);
+    g.drawString(danger ? "Check perishables - USDA: 2 h limit" : "Keep the door closed", 770, 92);
+    g.setTextDatum(textdatum_t::top_left);
+  } else {
+    statCard(g, 16, 66, 248, 52, String(total), "TOTAL ITEMS", C_CARD, C_INK, C_GREEN_DARK);
+    statCard(g, 276, 66, 248, 52, String(attention), "EXPIRING SOON", C_WARN_SOFT, C_WARN, C_WARN);
+    statCard(g, 536, 66, 248, 52, String(freshPct) + "%", "FRESH SCORE", C_GREEN_SOFT, C_GREEN_DARK, C_GREEN);
+  }
 
   // --- filter chips ---
   int cx = 16;
