@@ -55,6 +55,16 @@ struct Item
   int    days;         // days until expiry (valid when hasDays)
 };
 
+// One 30-minute climate window kept for the header and the warm warning.
+// Declared up here because the Arduino builder puts function prototypes
+// (latestClimate() returns one) above the first function.
+struct ClimPt
+{
+  uint32_t ts;
+  float t;
+  float h;
+};
+
 struct Hit
 {
   int16_t x, y, w, h;
@@ -774,7 +784,6 @@ int readOwner(String &owner)
 // UI thread only (filled from handleUART).
 #define FRIDGE_SAFE_MAX_C 4.4f            // 40 F, the USDA limit (same as the app)
 #define CLIM_KEEP 8
-struct ClimPt { uint32_t ts; float t; float h; };
 ClimPt climPts[CLIM_KEEP];
 int    climN = 0;
 extern bool needRedraw;
