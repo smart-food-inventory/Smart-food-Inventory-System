@@ -99,6 +99,10 @@ uint32_t lastHeartbeatReceived = 0;
 String pendingScan = "";          // barcode received from the main terminal, not handled yet
 String pendingDate = "";      // "YYYY-MM-DD" or "NONE" from the camera, not handled yet
 String pendingDateCode = "";  // barcode that date belongs to
+String pendingProduce = "";   // PRODUCE:<json> from the main terminal, not handled yet
+bool addCheckingProduce = false;  // waiting for the produce check
+uint32_t produceAskedAt = 0;
+#define PRODUCE_TIMEOUT_MS 30000UL  // without a PRODUCE_BUSY from the main terminal
 bool dateBusySeen = false;    // main terminal started reading a date
 volatile uint8_t snapReply = 0;  // camera page: 1 = SNAP_OK, 2 = SNAP_FAIL
 bool addReadingDate = false;  // waiting for the main terminal's camera
@@ -335,6 +339,12 @@ void handleUART()
             pendingDate.trim();
           }
           lastHeartbeatReceived = millis();
+        } else if (uartMessage == "PRODUCE_BUSY") {
+          lastHeartbeatReceived = millis();
+          produceAskedAt = millis();          // still working on it
+        } else if (uartMessage.startsWith("PRODUCE:")) {
+          lastHeartbeatReceived = millis();
+          pendingProduce = uartMessage.substring(8);
         } else if (uartMessage == "SNAP_OK" || uartMessage == "SNAP_FAIL") {
           lastHeartbeatReceived = millis();
           snapReply = (uartMessage == "SNAP_OK") ? 1 : 2;
@@ -375,7 +385,8 @@ void handleUART()
       }
     } else if (c >= 32 && c <= 126) {
       uartMessage += c;
-      if (uartMessage.length() > 100) uartMessage = "";
+      // Only the produce answer (JSON) is long.
+      if (uartMessage.length() > (uartMessage.startsWith("PRODUCE:") ? 2500u : 100u)) uartMessage = "";
     }
   }
 }
@@ -1737,6 +1748,8 @@ int connectSaved()
 #define HIT_C_CAPTURE 23
 #define HIT_C_BACK    24
 #define HIT_C_SUBMIT  25
+#define HIT_A_SCANPROD 26
+#define HIT_C_USE     27
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -1808,6 +1821,11 @@ void clearAddImg() { if (addImg) free(addImg); addImg = nullptr; addImgLen = 0; 
 // that same photo). The main terminal tells us its IP as MAINIP:x.x.x.x.
 bool     camOpen = false;
 bool     camSnapping = false;            // waiting for SNAP_OK and the photo
+uint8_t  camPurpose = 0;                 // 0 = read the date, 1 = scan produce
+// The produce check's answer, shown in the pop-up until Use this / Retake.
+bool   prodShown = false;
+String prodName, prodCond, prodNote, prodWhere, prodTip;
+int    prodUse = -1, prodFridge = -1;
 uint32_t snapAskedAt = 0;
 volatile bool photoFetchFailed = false;
 volatile bool previewWanted = false;     // fetch /photo once
@@ -1839,6 +1857,8 @@ void closeCamView()
 {
   camOpen = false;
   camSnapping = false;
+  prodShown = false;
+  addCheckingProduce = false;               // an answer that comes later is ignored
   previewWanted = false;
   clearCamPhoto();
 }
@@ -1852,6 +1872,7 @@ void askForPhoto()
   xSemaphoreGive(dataMutex);
   snapReply = 0;
   photoFetchFailed = false;
+  prodShown = false;
   camSnapping = true;
   snapAskedAt = millis();
   MainESP32Serial.println("SNAP");
@@ -2229,6 +2250,33 @@ void chip(LovyanGFX &g, int x, int y, int w, int h, const char *label, bool sel,
 // Camera pop-up for reading the date: a white card over the Add page with one
 // still photo and big buttons. No live video (the panel redraws too slowly
 // for it to look right).
+// Draws text wrapped at about `chars` characters, up to `maxLines` lines.
+// Returns how many lines it used. Font and colour are set by the caller.
+int wrapText(LovyanGFX &g, const String &text, int x, int y, int chars, int maxLines, int lineH)
+{
+  String rest = text;
+  rest.trim();
+  int line = 0;
+  for (; line < maxLines && rest.length(); line++) {
+    int cut = (int)rest.length() <= chars ? rest.length() : rest.lastIndexOf(' ', chars);
+    if (cut <= 0) cut = std::min((int)rest.length(), chars);
+    String part = rest.substring(0, cut);
+    rest = rest.substring(cut);
+    rest.trim();
+    if (line == maxLines - 1 && rest.length()) part += "...";
+    g.drawString(part.c_str(), x, y + line * lineH);
+  }
+  return line;
+}
+
+// "1 day", "5 days", "3 weeks", "2 months"
+String daysText(int d)
+{
+  if (d >= 60) return String((d + 15) / 30) + " months";
+  if (d >= 14 && d % 7 == 0) return String(d / 7) + " weeks";
+  return d == 1 ? String("1 day") : String(d) + " days";
+}
+
 void popBtn(LovyanGFX &g, int x, int y, int w, int h, const char *label, uint32_t bg,
             uint32_t fg, const lgfx::IFont *font, uint8_t hit)
 {
@@ -2253,7 +2301,7 @@ void drawCamPopup(LovyanGFX &g)
   g.setFont(&fonts::FreeSansBold18pt7b);
   g.setTextColor(C_INK);
   g.setTextDatum(textdatum_t::middle_left);
-  g.drawString("Read the date", cx + 24, cy + 38);
+  g.drawString(camPurpose ? "Scan produce" : "Read the date", cx + 24, cy + 38);
   g.fillSmoothCircle(cx + cw - 40, cy + 38, 20, C_FIELD);
   g.setFont(&fonts::FreeSansBold12pt7b);
   g.setTextColor(C_INK_SOFT);
@@ -2282,52 +2330,85 @@ void drawCamPopup(LovyanGFX &g)
     g.setTextDatum(textdatum_t::top_left);
   }
 
-  // under the photo: tip, or what went wrong
+  bool busy = camPurpose ? addCheckingProduce : addReadingDate;
+
+  // under the photo: what went wrong, the produce answer, or a tip
   int ty = py + ph + 14;
   if (addMsg.length()) {
     g.setFont(&fonts::FreeSansBold9pt7b);
     g.setTextColor(C_DANGER);
-    String rest = addMsg;
-    for (int line = 0; line < 3 && rest.length(); line++) {
-      int cut = rest.length() <= 44 ? rest.length() : rest.lastIndexOf(' ', 44);
-      if (cut <= 0) cut = std::min((int)rest.length(), 44);
-      g.drawString(rest.substring(0, cut).c_str(), px, ty);
-      rest = rest.substring(cut);
-      rest.trim();
-      ty += 22;
-    }
+    wrapText(g, addMsg, px, ty, 44, 3, 22);
+  } else if (prodShown) {
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_INK_SOFT);
+    int used = wrapText(g, prodNote.length() ? prodNote : prodTip, px, ty, 46, 2, 20);
+    String keep = "Keep it in the " + prodWhere;
+    if (prodFridge >= 0) keep += "  -  fridge: " + daysText(prodFridge);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_GREEN_DARK);
+    g.drawString(ellipsize(g, keep, pw).c_str(), px, ty + used * 20 + 4);
   } else {
     g.setFont(&fonts::FreeSans9pt7b);
     g.setTextColor(C_MUTED);
-    g.drawString("Hold the printed date 10-15 cm from the camera,", px, ty);
-    g.drawString("in the middle of the picture.", px, ty + 22);
+    if (camPurpose) {
+      g.drawString("Hold the fruit or vegetable 20-30 cm from", px, ty);
+      g.drawString("the camera, in the middle of the picture.", px, ty + 22);
+    } else {
+      g.drawString("Hold the printed date 10-15 cm from the camera,", px, ty);
+      g.drawString("in the middle of the picture.", px, ty + 22);
+    }
   }
 
   // right column
   const int rx = px + pw + 20, rw = cx + cw - 24 - rx;
-  const char *title = addReadingDate ? "Reading the date"
-                    : havePhoto      ? "Is the date clear?"
-                    : camSnapping    ? "One moment"
-                                     : "Take a photo";
+  const int by = py + 110;
+  if (prodShown) {
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(C_INK);
+    g.drawString(ellipsize(g, prodName, rw).c_str(), rx, py + 4);
+    uint32_t cfg = C_GREEN_DARK;
+    if (prodCond == "overripe") cfg = C_WARN;
+    if (prodCond == "spoiling") cfg = C_DANGER;
+    if (prodCond == "unknown" || !prodCond.length()) cfg = C_MUTED;
+    String cond = prodCond.length() ? prodCond : String("unknown");
+    cond.setCharAt(0, toupper(cond[0]));
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(cfg);
+    g.drawString(cond.c_str(), rx, py + 34);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.drawString("Use within", rx, py + 60);
+    g.setFont(&fonts::FreeSansBold18pt7b);
+    g.setTextColor(prodUse == 0 ? C_DANGER : C_GREEN_DARK);
+    String use = prodUse < 0 ? String("Check it") : prodUse == 0 ? String("Today") : daysText(prodUse);
+    g.drawString(ellipsize(g, use, rw).c_str(), rx, py + 78);
+    popBtn(g, rx, py + 122, rw, 56, "Use this", C_GREEN, (uint32_t)0xFFFFFF, &fonts::FreeSansBold12pt7b, HIT_C_USE);
+    popBtn(g, rx, py + 188, rw, 44, "Retake", C_FIELD, C_INK_SOFT, &fonts::FreeSansBold9pt7b, HIT_C_CAPTURE);
+    return;
+  }
+
+  const char *title = busy      ? (camPurpose ? "Checking it" : "Reading the date")
+                    : havePhoto ? (camPurpose ? "Is it clear?" : "Is the date clear?")
+                    : camSnapping ? "One moment"
+                                  : "Take a photo";
   g.setFont(&fonts::FreeSansBold12pt7b);
   g.setTextColor(C_INK);
   g.drawString(title, rx, py + 4);
   g.setFont(&fonts::FreeSans9pt7b);
   g.setTextColor(C_MUTED);
-  if (addReadingDate) {
+  if (busy) {
     g.drawString("This takes a few", rx, py + 38);
     g.drawString("seconds.", rx, py + 58);
   } else if (havePhoto) {
-    g.drawString("Submit to read it, or", rx, py + 38);
+    g.drawString(camPurpose ? "Submit to check it, or" : "Submit to read it, or", rx, py + 38);
     g.drawString("Retake if it's blurry.", rx, py + 58);
   } else if (!camSnapping) {
-    g.drawString("Point the date at", rx, py + 38);
+    g.drawString(camPurpose ? "Point the food at" : "Point the date at", rx, py + 38);
     g.drawString("the camera first.", rx, py + 58);
   }
 
-  const int by = py + 110;
-  if (addReadingDate) {
-    popBtn(g, rx, by, rw, 68, "Reading...", C_FIELD, C_MUTED, &fonts::FreeSansBold12pt7b, 0);
+  if (busy) {
+    popBtn(g, rx, by, rw, 68, camPurpose ? "Checking..." : "Reading...", C_FIELD, C_MUTED, &fonts::FreeSansBold12pt7b, 0);
   } else if (havePhoto) {
     popBtn(g, rx, by, rw, 68, "Submit", C_GREEN, (uint32_t)0xFFFFFF, &fonts::FreeSansBold18pt7b, HIT_C_SUBMIT);
     popBtn(g, rx, by + 80, rw, 56, "Retake", C_FIELD, C_INK_SOFT, &fonts::FreeSansBold12pt7b, HIT_C_CAPTURE);
@@ -2415,13 +2496,20 @@ void drawAddSheet(LovyanGFX &g)
     }
     bool custom = addName.length();
     for (int i = 0; i < 12; i++) if (addName == PRODUCE[i]) custom = false;
-    g.fillSmoothRoundRect(24, ny + 78, 752, 26, 13, custom ? C_GREEN_SOFT : C_FIELD);
+    g.fillSmoothRoundRect(24, ny + 78, 560, 26, 13, custom ? C_GREEN_SOFT : C_FIELD);
     g.setFont(&fonts::FreeSans9pt7b);
     g.setTextColor(custom ? C_GREEN_DARK : C_MUTED);
     g.setTextDatum(textdatum_t::middle_left);
-    g.drawString(custom ? ("Item: " + addName + "   (tap to edit)").c_str() : "Something else? Tap here to type it", 40, ny + 91);
+    g.drawString(ellipsize(g, custom ? "Item: " + addName + "   (tap to edit)" : String("Something else? Tap here to type it"), 530).c_str(), 40, ny + 91);
+    addHit(24, ny + 72, 560, 38, HIT_A_NAME, 0);
+    // Scan produce: photo -> AI check (name, how ripe, how long it keeps)
+    g.fillSmoothRoundRect(592, ny + 76, 184, 30, 15, C_GREEN);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor((uint32_t)0xFFFFFF);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString("Scan produce", 684, ny + 91);
     g.setTextDatum(textdatum_t::top_left);
-    addHit(24, ny + 76, 752, 30, HIT_A_NAME, 0);
+    addHit(588, ny + 68, 192, 46, HIT_A_SCANPROD, 0);
   } else {                                                     // Leftovers
     g.fillSmoothRoundRect(24, ny, 752, 100, 16, C_FIELD);
     g.setTextDatum(textdatum_t::middle_left);
@@ -2960,10 +3048,32 @@ void handleTap(int x, int y)
       closeCamView();
       needRedraw = true;
       break;
+    case HIT_A_SCANPROD:
+      if (!addReadingDate && !addCheckingProduce) {
+        closeCamView();
+        camPurpose = 1;
+        camOpen = true;
+        addMsg = "";
+        needRedraw = true;
+      }
+      break;
+    case HIT_C_USE:
+      if (prodShown) {
+        addName = prodName;
+        addDays = prodUse >= 0 ? prodUse : (prodFridge >= 0 ? prodFridge : -1);
+        addMsg = "";
+        toast = prodUse >= 0 ? prodName + ": use within " + (prodUse == 0 ? String("today") : daysText(prodUse))
+                             : prodName + ": check it by eye";
+        toastUntil = millis() + 4000;
+        closeCamView();
+        needRedraw = true;
+      }
+      break;
     case HIT_A_READ:
       // Open the camera page; nothing is taken until Take photo is tapped.
       if (!addReadingDate) {
         closeCamView();
+        camPurpose = 0;
         camOpen = true;
         addMsg = "";
         needRedraw = true;
@@ -2977,7 +3087,14 @@ void handleTap(int x, int y)
       }
       break;
     case HIT_C_SUBMIT:
-      if (!addReadingDate && !camSnapping && previewImg) {
+      if (camPurpose == 1 && !addCheckingProduce && !camSnapping && previewImg) {
+        // The main terminal sends the photo shown here to /produce and answers PRODUCE:<json>
+        MainESP32Serial.println("PRODUCE_LAST");
+        addCheckingProduce = true;
+        produceAskedAt = millis();
+        addMsg = "";
+        needRedraw = true;
+      } else if (camPurpose == 0 && !addReadingDate && !camSnapping && previewImg) {
         // The main terminal reads the photo shown here and answers DATE:<code>:<date>
         MainESP32Serial.println("PHOTO_LAST:" + addBarcode);
         addReadingDate = true;
@@ -3001,6 +3118,7 @@ void setup()
   Serial.begin(115200);
   delay(500);
 
+  MainESP32Serial.setRxBufferSize(4096);   // the produce answer is ~1 KB in one line
   MainESP32Serial.begin(115200, SERIAL_8N1, MAIN_ESP32_RX, MAIN_ESP32_TX);
 
   Wire.begin(TOUCH_SDA, TOUCH_SCL, 100000);
@@ -3111,6 +3229,37 @@ void loop()
       needRedraw = true;
     }
     xSemaphoreGive(dataMutex);
+  }
+  if (pendingProduce.length()) {
+    String js = pendingProduce;
+    pendingProduce = "";
+    if (addCheckingProduce) {                  // ignored if the pop-up was closed
+      addCheckingProduce = false;
+      JsonDocument d;
+      bool ok = !deserializeJson(d, js) && (d["ok"] | false);
+      if (!ok) {
+        String m = d["message"] | "";
+        addMsg = m.length() ? m : String("Couldn't check that photo. Try again.");
+        if (camOpen) clearCamPhoto();
+      } else {
+        prodName = String(d["name"] | "Produce");
+        prodCond = String(d["condition"] | "");
+        prodNote = String(d["condition_note"] | "");
+        prodWhere = String(d["storage"]["where"] | "fridge");
+        prodTip = String(d["storage"]["tips"][0] | "");
+        prodUse = d["use_within_days"].is<int>() ? d["use_within_days"].as<int>() : -1;
+        prodFridge = d["shelf_life_days"]["fridge"].is<int>() ? d["shelf_life_days"]["fridge"].as<int>() : -1;
+        prodShown = true;
+        addMsg = "";
+      }
+      needRedraw = true;
+    }
+  }
+  if (addCheckingProduce && millis() - produceAskedAt > PRODUCE_TIMEOUT_MS) {
+    addCheckingProduce = false;
+    addMsg = "No answer from the produce check. Try again, or pick it from the list.";
+    if (camOpen) clearCamPhoto();
+    needRedraw = true;
   }
   if (pendingDate.length()) {
     String iso = pendingDate, code = pendingDateCode;

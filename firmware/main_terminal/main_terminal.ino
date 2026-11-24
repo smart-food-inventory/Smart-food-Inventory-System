@@ -909,6 +909,7 @@ String pendingPhotoCode = "";
 bool photoPending = false;
 bool photoUseLast = false;     // PHOTO_LAST: read the photo the screen is showing
 bool snapPending = false;      // SNAP: take a photo for the screen to show
+bool producePending = false;   // PRODUCE_LAST: check the photo with /produce
 unsigned long photoDueAt = 0;
 
 bool isIsoDate(const String &s) {
@@ -979,11 +980,10 @@ uint8_t *takeLabelPhoto(uint32_t &len) {
   return buf;
 }
 
-// Posts a JPEG to SECRET_OCR_URL as the multipart field "image" (the same
-// request the phone app sends).
-// Returns the date as "YYYY-MM-DD", or "" when none was found.
-String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
-  String url = SECRET_OCR_URL;
+// Posts a JPEG to url as the multipart field "image" (the same request the
+// phone app sends) and returns the response body, or "" when it failed.
+// Sends `busy` to the screen about once a second so it keeps waiting.
+String uploadPhoto(const String &url, const uint8_t *jpg, uint32_t len, const char *busy) {
   if (!url.length()) {
     Serial.println("[OCR] SECRET_OCR_URL is not set in secrets.h");
     return "";
@@ -1007,7 +1007,7 @@ String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
     port = hostPort.substring(colon + 1).toInt();
   }
   Serial.printf("[OCR] photo %lu bytes -> %s\n", (unsigned long)len, url.c_str());
-  PanelSerial.println("DATE_BUSY");
+  PanelSerial.println(busy);
 
   WiFiClientSecure secure;
   WiFiClient plain;
@@ -1039,7 +1039,7 @@ String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
   unsigned long upBeat = 0;
   while (sent < len) {
     size_t n = (len - sent) > 1024 ? 1024 : (len - sent);
-    if (millis() - upBeat >= 1000) { upBeat = millis(); PanelSerial.println("DATE_BUSY"); }
+    if (millis() - upBeat >= 1000) { upBeat = millis(); PanelSerial.println(busy); }
     if (net->write(jpg + sent, n) != n) {
       Serial.println("[OCR] upload failed");
       net->stop();
@@ -1056,7 +1056,7 @@ String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
   while ((net->connected() || net->available()) && (long)(deadline - millis()) > 0) {
     if (millis() - lastBeat >= 1000) {   // keep the screen from giving up on us
       lastBeat = millis();
-      PanelSerial.println("DATE_BUSY");
+      PanelSerial.println(busy);
     }
     if (net->available()) {
       char c = net->read();
@@ -1072,6 +1072,13 @@ String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
   Serial.println("[OCR] reply: " + resp.substring(0, resp.indexOf('\r')));
   Serial.println("[OCR] " + body.substring(0, 300));
 
+  return body;
+}
+
+// Reads the expiration date from a JPEG with SECRET_OCR_URL (/ocr).
+// Returns "YYYY-MM-DD", or "" when none was found.
+String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
+  String body = uploadPhoto(SECRET_OCR_URL, jpg, len, "DATE_BUSY");
   bool success = false;
   int s = body.indexOf("\"success\"");
   if (s >= 0) {
@@ -1081,6 +1088,39 @@ String readDateFromPhoto(const uint8_t *jpg, uint32_t len) {
   }
   String date = success ? jsonStr(body, "date") : String("");
   return isIsoDate(date) ? date : String("");
+}
+
+// /produce on the same server as SECRET_OCR_URL.
+String produceUrl() {
+  String url = SECRET_OCR_URL;
+  int cut = url.lastIndexOf("/ocr");
+  if (cut > 0) url = url.substring(0, cut);
+  return url + "/produce";
+}
+
+// "Submit" on the screen's Scan produce page: sends the photo it showed (or a
+// fresh one) to /produce and passes the JSON answer on as PRODUCE:<json>.
+void handleProduceRequest() {
+  PanelSerial.println("PRODUCE_BUSY");
+  uint32_t len = lastPhotoLen;
+  const uint8_t *jpg = lastPhoto;
+  uint8_t *fresh = nullptr;
+  if (!jpg) {
+    fresh = takeLabelPhoto(len);
+    jpg = fresh;
+  }
+  String body = jpg ? uploadPhoto(produceUrl(), jpg, len, "PRODUCE_BUSY") : String("");
+  if (fresh) free(fresh);
+  dropLastPhoto();
+  body.replace("\r", "");
+  body.replace("\n", " ");
+  body.trim();
+  if (!body.startsWith("{")) {
+    body = "{\"ok\":false,\"error\":\"unavailable\","
+           "\"message\":\"Couldn't reach the produce check. Try again.\"}";
+  }
+  PanelSerial.println("PRODUCE:" + body);
+  Serial.println("UART -> CrowPanel: PRODUCE:" + body.substring(0, 120));
 }
 
 // Takes a fresh photo and reads it (after a barcode scan, or PHOTO:).
@@ -1220,6 +1260,10 @@ void handlePanelUART() {
         if (panelBuffer == "SNAP") {
           // The screen's camera page: take one photo for it to show.
           snapPending = true;
+        }
+        if (panelBuffer == "PRODUCE_LAST") {
+          // "Submit" on the screen's Scan produce page.
+          producePending = true;
         }
         if (panelBuffer.startsWith("PHOTO_LAST:")) {
           // "Submit" on the screen: read the photo it just showed.
@@ -1551,6 +1595,10 @@ void loop() {
     PanelSerial.println(lastPhoto ? "SNAP_OK" : "SNAP_FAIL");
     Serial.printf("UART -> CrowPanel: %s (%lu bytes)\n", lastPhoto ? "SNAP_OK" : "SNAP_FAIL",
                   (unsigned long)len);
+  }
+  if (producePending) {
+    producePending = false;
+    handleProduceRequest();
   }
   if (photoPending && (long)(millis() - photoDueAt) >= 0) {
     photoPending = false;
