@@ -18,6 +18,13 @@ int fullnessStop(String value) {
 /// Stored fullness value for a slider position (0 = empty, 4 = full).
 String fullnessAtStop(int stop) => kFullnessOptions[4 - stop.clamp(0, 4)];
 
+/// Lines the end labels up with the ends of the track.
+Alignment _labelAlignment(int i) {
+  if (i == 0) return Alignment.centerLeft;
+  if (i == _stopLabels.length - 1) return Alignment.centerRight;
+  return Alignment.center;
+}
+
 /// "How full is it?" as a slider with five stops, used on the Add screen
 /// and in the item's Edit sheet. Empty is on the left, Full on the right.
 class FullnessPicker extends StatelessWidget {
@@ -66,19 +73,21 @@ class FullnessPicker extends StatelessWidget {
         // Tapping a label jumps to that stop, for anyone who would rather
         // not drag.
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               for (var i = 0; i < _stopLabels.length; i++)
-                _StopLabel(
-                  key: ValueKey('fullness_$i'),
-                  label: _stopLabels[i],
-                  selected: i == stop,
-                  onTap: () {
-                    final next = fullnessAtStop(i);
-                    if (next != selected) onChanged(next);
-                  },
+                Expanded(
+                  child: _StopLabel(
+                    key: ValueKey('fullness_$i'),
+                    label: _stopLabels[i],
+                    selected: i == stop,
+                    alignment: _labelAlignment(i),
+                    onTap: () {
+                      final next = fullnessAtStop(i);
+                      if (next != selected) onChanged(next);
+                    },
+                  ),
                 ),
             ],
           ),
@@ -93,11 +102,13 @@ class _StopLabel extends StatelessWidget {
     super.key,
     required this.label,
     required this.selected,
+    required this.alignment,
     required this.onTap,
   });
 
   final String label;
   final bool selected;
+  final Alignment alignment;
   final VoidCallback onTap;
 
   @override
@@ -110,9 +121,11 @@ class _StopLabel extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(8),
         onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 44, minHeight: 32),
-          child: Center(
+        child: Container(
+          height: 36,
+          alignment: alignment,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
             child: Text(
               label,
               maxLines: 1,
