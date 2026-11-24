@@ -26,7 +26,7 @@ Future<Uint8List?> pickProducePhoto(ImageSource source) async {
     source: source,
     maxWidth: kProducePhotoMaxSide,
     maxHeight: kProducePhotoMaxSide,
-    imageQuality: 82,
+    imageQuality: 80,
     // Skips the photo-library permission prompt on iOS.
     requestFullMetadata: false,
   );

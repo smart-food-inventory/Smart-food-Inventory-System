@@ -15,9 +15,10 @@ Uri get kProduceEndpoint => _kProduceUrl.isNotEmpty
     ? Uri.parse(_kProduceUrl)
     : Uri.parse(kOcrEndpoint).resolve('/produce');
 
-/// Longest side, in pixels, of the photo the app uploads. The server shrinks
-/// it again, so anything bigger only costs upload time.
-const kProducePhotoMaxSide = 1024.0;
+/// Longest side, in pixels, of the photo the app uploads. The server sends
+/// the model a 512 px photo (detail "low"), so anything bigger only costs
+/// upload time on a phone connection.
+const kProducePhotoMaxSide = 512.0;
 
 /// What the photo shows about the food. A photo can show browning or mold,
 /// but it can never prove that food is safe.
