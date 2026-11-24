@@ -85,6 +85,7 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
   bool _picking = false;
   bool _saving = false;
   bool _saved = false;
+  String _fullness = kFullnessOptions.first;
 
   /// Shown when the server takes a while (it may be waking up).
   bool _slow = false;
@@ -196,6 +197,7 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
     setState(() {
       _result = result;
       _saved = false;
+      _fullness = kFullnessOptions.first;
       _stage = _Stage.result;
     });
   }
@@ -217,7 +219,7 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
     final navigator = Navigator.of(context);
     final item = newItemMap(
       name: result.name,
-      fullness: kFullnessOptions.first,
+      fullness: _fullness,
       expiration: result.useBy(_today),
       type: AddMode.produce.type,
     );
@@ -339,6 +341,8 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
           photo: _photo,
           saving: _saving,
           saved: _saved,
+          fullness: _fullness,
+          onFullnessChanged: (v) => setState(() => _fullness = v),
           onAdd: _add,
           onRetake: _retake,
         );

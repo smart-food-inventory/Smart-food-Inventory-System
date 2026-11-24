@@ -129,6 +129,22 @@ void main() {
     expect(find.text('Banana added to your fridge'), findsOneWidget);
   });
 
+  testWidgets('the fullness slider on the result is saved with the item', (
+    tester,
+  ) async {
+    await open(tester);
+    await tapKey(tester, 'produce_take_photo');
+    await tapKey(tester, 'produce_confirm');
+    expect(find.byKey(const Key('produce_fullness')), findsOneWidget);
+
+    await tester.ensureVisible(find.text('1/2'));
+    await tester.tap(find.text('1/2'));
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'produce_add');
+
+    expect(saved.single['fullness'], '🌓 1/2');
+  });
+
   testWidgets('not produce: friendly message, Retake opens the camera', (
     tester,
   ) async {
