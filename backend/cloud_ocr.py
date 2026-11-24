@@ -181,6 +181,13 @@ def _is_not_found(e: CloudError) -> bool:
     return e.code == 404 or 'DeploymentNotFound' in e.detail
 
 
+def _ran_out_of_tokens(e: CloudError) -> bool:
+    """The probe's tiny reply limit was too small for the model the router
+    picked. The deployment exists and answered, so it counts as reachable."""
+    d = e.detail.lower()
+    return e.code == 400 and ('max_tokens' in d or 'output limit' in d)
+
+
 def chat(payload: dict, urlopen=urllib.request.urlopen):
     """Send a chat request. Returns (reply json, deployment that answered).
 
@@ -234,11 +241,15 @@ def probe(urlopen=urllib.request.urlopen, force: bool = False) -> dict:
                    'messages': [{'role': 'user', 'content': 'Hi'}]}
         try:
             _post(name, payload, key, urlopen)
+            ok = True
+        except CloudError as e:
+            ok = _ran_out_of_tokens(e)
+            if not ok:
+                result[name] = 'not_found' if _is_not_found(e) else 'error: ' + str(e)[:120]
+        if ok:
             result[name] = 'ok'
             if not _active:
                 _active = name
-        except CloudError as e:
-            result[name] = 'not_found' if _is_not_found(e) else 'error: ' + str(e)[:120]
     _tried.update(result)
     _probe_cache.update(at=_now(), tried=result)
     return result
