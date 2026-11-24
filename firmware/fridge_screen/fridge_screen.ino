@@ -1854,7 +1854,6 @@ void askForPhoto()
   photoFetchFailed = false;
   camSnapping = true;
   snapAskedAt = millis();
-  addMsg = "";
   MainESP32Serial.println("SNAP");
 }
 
@@ -2931,6 +2930,7 @@ void handleTap(int x, int y)
     case HIT_C_CAPTURE:                      // Take photo / Retake
       if (!addReadingDate && !camSnapping) {
         askForPhoto();
+        addMsg = "";
         needRedraw = true;
       }
       break;
