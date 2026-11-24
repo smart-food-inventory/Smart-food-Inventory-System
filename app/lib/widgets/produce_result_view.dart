@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/produce_reader.dart';
 import '../theme/freshtrack.dart';
 import 'freshtrack_chrome.dart';
+import 'fullness_picker.dart';
 
 // The answer cards for the produce scanner. Kept apart from the camera
 // screen so they can be tested without any plugins.
@@ -89,6 +90,8 @@ class ProduceResultView extends StatelessWidget {
     this.photo,
     this.saving = false,
     this.saved = false,
+    this.fullness = '🌕 Full',
+    this.onFullnessChanged,
   });
 
   final ProduceResult result;
@@ -98,6 +101,11 @@ class ProduceResultView extends StatelessWidget {
   final Uint8List? photo;
   final bool saving;
   final bool saved;
+
+  /// How full it is, saved with the item. The slider only shows when
+  /// [onFullnessChanged] is set.
+  final String fullness;
+  final ValueChanged<String>? onFullnessChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -131,6 +139,22 @@ class ProduceResultView extends StatelessWidget {
         ],
         const SizedBox(height: 14),
         _Footer(fromUsda: result.fromUsda),
+        if (onFullnessChanged != null) ...[
+          const SizedBox(height: 14),
+          Container(
+            key: const Key('produce_fullness'),
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+            decoration: _cardDecoration(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('How full is it?', style: Ft.sectionTitle),
+                const SizedBox(height: 6),
+                FullnessPicker(selected: fullness, onChanged: onFullnessChanged!),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 18),
         SizedBox(
           height: 52,
