@@ -2626,8 +2626,11 @@ void drawHome()
     g.fillSmoothRoundRect(30, 80, 6, 24, 3, fg);
     g.setFont(&fonts::FreeSansBold12pt7b);
     g.setTextColor(fg);
-    String hours = warm < 60 ? String(warm) + String(" min")
-                             : String(warm / 60.0f, (unsigned char)(warm % 60 ? 1 : 0)) + String(" h");
+    char hbuf[16];
+    if (warm < 60) snprintf(hbuf, sizeof(hbuf), "%d min", warm);
+    else if (warm % 60) snprintf(hbuf, sizeof(hbuf), "%.1f h", warm / 60.0f);
+    else snprintf(hbuf, sizeof(hbuf), "%d h", warm / 60);
+    String hours = hbuf;
     drawTempF(g, "Fridge above ", 40, " for " + hours, 48, 92, fg);
     g.setFont(&fonts::FreeSansBold9pt7b);
     g.setTextDatum(textdatum_t::middle_right);
