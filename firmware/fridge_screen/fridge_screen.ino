@@ -2186,111 +2186,121 @@ void chip(LovyanGFX &g, int x, int y, int w, int h, const char *label, bool sel,
   g.setTextDatum(textdatum_t::top_left);
 }
 
-// Full-screen camera page: one still photo on the left, big buttons on the right.
-// No live video (the panel redraws too slowly for it to look right).
-void bigBtn(LovyanGFX &g, int x, int y, int w, int h, const char *label, uint32_t bg,
-            const lgfx::IFont *font, uint8_t hit)
+// Camera pop-up for reading the date: a white card over the Add page with one
+// still photo and big buttons. No live video (the panel redraws too slowly
+// for it to look right).
+void popBtn(LovyanGFX &g, int x, int y, int w, int h, const char *label, uint32_t bg,
+            uint32_t fg, const lgfx::IFont *font, uint8_t hit)
 {
-  g.fillSmoothRoundRect(x, y, w, h, 16, bg);
+  g.fillSmoothRoundRect(x, y, w, h, 14, bg);
   g.setFont(font);
-  g.setTextColor((uint32_t)0xFFFFFF);
+  g.setTextColor(fg);
   g.setTextDatum(textdatum_t::middle_center);
-  g.drawString(label, x + w / 2, y + h / 2);
+  g.drawString(label, x + w / 2, y + h / 2 + 1);
   g.setTextDatum(textdatum_t::top_left);
-  if (hit) addHit(x - 8, y - 6, w + 16, h + 12, hit, 0);
+  if (hit) addHit(x - 6, y - 6, w + 12, h + 12, hit, 0);
 }
 
-void drawCamView(LovyanGFX &g)
+void drawCamPopup(LovyanGFX &g)
 {
-  g.fillScreen(C_INK);
-  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);
+  g.fillRectAlpha(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, 110, C_INK);   // dim the Add page
+  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);       // nothing behind is tappable
 
-  const int px = 16, py = 48, pw = 512, ph = 384;
+  const int cx = 72, cy = 55, cw = 656, ch = 370;
+  g.fillSmoothRoundRect(cx, cy, cw, ch, 24, C_CARD);
+
+  // header + close
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Read the date", cx + 24, cy + 38);
+  g.fillSmoothCircle(cx + cw - 40, cy + 38, 20, C_FIELD);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor(C_INK_SOFT);
+  g.setTextDatum(textdatum_t::middle_center);
+  g.drawString("X", cx + cw - 40, cy + 39);
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(cx + cw - 76, cy, 76, 76, HIT_C_BACK, 0);
+
+  // photo: 1280x720 at 0.3 = 384x216
+  const int px = cx + 24, py = cy + 76, pw = 384, ph = 216;
   bool havePhoto = previewImg && previewLen;
-  g.fillSmoothRoundRect(px, py, pw, ph, 12, (uint32_t)0x1B2436);
-
+  g.fillSmoothRoundRect(px, py, pw, ph, 14, C_FIELD);
   if (havePhoto) {
-    // 1280x720 at 0.4 = 512x288, centred in the frame
-    int iy = py + (ph - 288) / 2;
     g.setClipRect(px, py, pw, ph);
-    g.drawJpg(previewImg, previewLen, px, iy, pw, 288, 0, 0, 0.4f, 0.4f);
+    g.drawJpg(previewImg, previewLen, px, py, pw, ph, 0, 0, 0.3f, 0.3f);
     g.clearClipRect();
+    g.drawRoundRect(px, py, pw, ph, 14, C_BORDER);
   } else {
     g.setTextDatum(textdatum_t::middle_center);
     g.setFont(&fonts::FreeSansBold12pt7b);
-    g.setTextColor((uint32_t)0xFFFFFF);
-    if (camSnapping) {
-      g.drawString("Taking the photo...", px + pw / 2, py + ph / 2 - 10);
-      g.setFont(&fonts::FreeSans9pt7b);
-      g.setTextColor(C_MUTED_LT);
-      g.drawString("Hold the item still for a moment", px + pw / 2, py + ph / 2 + 22);
-    } else {
-      g.drawString("Hold the printed date up to the camera", px + pw / 2, py + ph / 2 - 18);
-      g.setFont(&fonts::FreeSans9pt7b);
-      g.setTextColor(C_MUTED_LT);
-      g.drawString("about 10-15 cm away, then tap Take photo", px + pw / 2, py + ph / 2 + 16);
-    }
+    g.setTextColor(C_INK_SOFT);
+    g.drawString(camSnapping ? "Taking the photo..." : "No photo yet", px + pw / 2, py + ph / 2 - 12);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.drawString(camSnapping ? "Hold the item still" : "It will show up here", px + pw / 2, py + ph / 2 + 18);
     g.setTextDatum(textdatum_t::top_left);
   }
 
-  g.setFont(&fonts::FreeSansBold12pt7b);
-  g.setTextColor((uint32_t)0xFFFFFF);
-  g.setTextDatum(textdatum_t::middle_left);
-  g.drawString("Read the date", px, 24);
-  g.setTextDatum(textdatum_t::top_left);
+  // under the photo: tip, or what went wrong
+  int ty = py + ph + 14;
+  if (addMsg.length()) {
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_DANGER);
+    String rest = addMsg;
+    for (int line = 0; line < 3 && rest.length(); line++) {
+      int cut = rest.length() <= 44 ? rest.length() : rest.lastIndexOf(' ', 44);
+      if (cut <= 0) cut = std::min((int)rest.length(), 44);
+      g.drawString(rest.substring(0, cut).c_str(), px, ty);
+      rest = rest.substring(cut);
+      rest.trim();
+      ty += 22;
+    }
+  } else {
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.drawString("Hold the printed date 10-15 cm from the camera,", px, ty);
+    g.drawString("in the middle of the picture.", px, ty + 22);
+  }
 
-  // right panel
-  const int rx = 544, rw = 240;
-  const char *title = addReadingDate ? "Reading the date..."
+  // right column
+  const int rx = px + pw + 20, rw = cx + cw - 24 - rx;
+  const char *title = addReadingDate ? "Reading the date"
                     : havePhoto      ? "Is the date clear?"
                     : camSnapping    ? "One moment"
                                      : "Take a photo";
   g.setFont(&fonts::FreeSansBold12pt7b);
-  g.setTextColor((uint32_t)0xFFFFFF);
-  g.drawString(title, rx, 52);
+  g.setTextColor(C_INK);
+  g.drawString(title, rx, py + 4);
   g.setFont(&fonts::FreeSans9pt7b);
-  g.setTextColor(C_MUTED_LT);
-  if (havePhoto && !addReadingDate) {
-    g.drawString("Submit to read it, or", rx, 88);
-    g.drawString("Retake if it's blurry or cut off.", rx, 110);
-  } else if (!havePhoto && !camSnapping) {
-    g.drawString("Put the date in the middle", rx, 88);
-    g.drawString("of the camera's view.", rx, 110);
-  }
-
-  if (addMsg.length()) {                          // wrap into up to 3 lines
-    g.setFont(&fonts::FreeSansBold9pt7b);
-    g.setTextColor(C_WARN_SOFT);
-    int y = 140;
-    String rest = addMsg;
-    for (int line = 0; line < 3 && rest.length(); line++) {
-      int cut = rest.length() <= 26 ? rest.length() : rest.lastIndexOf(' ', 26);
-      if (cut <= 0) cut = std::min((int)rest.length(), 26);
-      g.drawString(rest.substring(0, cut).c_str(), rx, y);
-      rest = rest.substring(cut);
-      rest.trim();
-      y += 22;
-    }
-  }
-
+  g.setTextColor(C_MUTED);
   if (addReadingDate) {
-    bigBtn(g, rx, 230, rw, 84, "Reading...", C_INK_SOFT, &fonts::FreeSansBold18pt7b, 0);
+    g.drawString("This takes a few", rx, py + 38);
+    g.drawString("seconds.", rx, py + 58);
   } else if (havePhoto) {
-    bigBtn(g, rx, 214, rw, 84, "Submit", C_GREEN, &fonts::FreeSansBold18pt7b, HIT_C_SUBMIT);
-    bigBtn(g, rx, 310, rw, 70, "Retake", C_INK_SOFT, &fonts::FreeSansBold12pt7b, HIT_C_CAPTURE);
-  } else if (camSnapping) {
-    bigBtn(g, rx, 290, rw, 90, "Taking...", C_INK_SOFT, &fonts::FreeSansBold18pt7b, 0);
-  } else {
-    bigBtn(g, rx, 290, rw, 90, "Take photo", C_GREEN, &fonts::FreeSansBold18pt7b, HIT_C_CAPTURE);
+    g.drawString("Submit to read it, or", rx, py + 38);
+    g.drawString("Retake if it's blurry.", rx, py + 58);
+  } else if (!camSnapping) {
+    g.drawString("Point the date at", rx, py + 38);
+    g.drawString("the camera first.", rx, py + 58);
   }
-  bigBtn(g, rx, 400, rw, 64, "Back", (uint32_t)0x2B3647, &fonts::FreeSansBold12pt7b,
-         HIT_C_BACK);
+
+  const int by = py + 110;
+  if (addReadingDate) {
+    popBtn(g, rx, by, rw, 68, "Reading...", C_FIELD, C_MUTED, &fonts::FreeSansBold12pt7b, 0);
+  } else if (havePhoto) {
+    popBtn(g, rx, by, rw, 68, "Submit", C_GREEN, (uint32_t)0xFFFFFF, &fonts::FreeSansBold18pt7b, HIT_C_SUBMIT);
+    popBtn(g, rx, by + 80, rw, 56, "Retake", C_FIELD, C_INK_SOFT, &fonts::FreeSansBold12pt7b, HIT_C_CAPTURE);
+  } else if (camSnapping) {
+    popBtn(g, rx, by, rw, 68, "Taking...", C_FIELD, C_MUTED, &fonts::FreeSansBold12pt7b, 0);
+  } else {
+    popBtn(g, rx, by, rw, 68, "Take photo", C_GREEN, (uint32_t)0xFFFFFF, &fonts::FreeSansBold12pt7b, HIT_C_CAPTURE);
+  }
 }
 
 // Add-to-fridge page: uses the whole screen so every button is big enough.
 void drawAddSheet(LovyanGFX &g)
 {
-  if (camOpen) { drawCamView(g); return; }
 
   g.fillScreen(C_CARD);
   addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);     // nothing behind is tappable
@@ -2457,6 +2467,8 @@ void drawAddSheet(LovyanGFX &g)
   g.setTextDatum(textdatum_t::top_left);
   addHit(20, 412, 228, 68, HIT_A_CANCEL, 0);
   addHit(252, 412, 528, 68, HIT_A_SAVE, 0);
+
+  if (camOpen) drawCamPopup(g);
 }
 
 void drawHome()
