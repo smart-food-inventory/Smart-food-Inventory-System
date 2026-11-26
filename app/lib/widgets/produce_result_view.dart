@@ -35,6 +35,14 @@ IconData _spotIcon(StorageSpot spot) => switch (spot) {
   StorageSpot.freezer => Icons.ac_unit,
 };
 
+/// "on the counter", "in the fridge".
+String placePhrase(StorageSpot spot) => switch (spot) {
+  StorageSpot.counter => 'on the counter',
+  StorageSpot.pantry => 'in the pantry',
+  StorageSpot.fridge => 'in the fridge',
+  StorageSpot.freezer => 'in the freezer',
+};
+
 String _categoryLabel(String category) => switch (category) {
   'fruit' => 'Fruit',
   'vegetable' => 'Vegetable',
@@ -92,6 +100,10 @@ class ProduceResultView extends StatelessWidget {
     this.saved = false,
     this.fullness = '🌕 Full',
     this.onFullnessChanged,
+    this.spot,
+    this.cut,
+    this.onSpotChanged,
+    this.onCutChanged,
   });
 
   final ProduceResult result;
@@ -107,9 +119,20 @@ class ProduceResultView extends StatelessWidget {
   final String fullness;
   final ValueChanged<String>? onFullnessChanged;
 
+  /// Where it will be kept and whether it's whole or cut. Null means the
+  /// server's pick. Tapping a place or the Whole / Cut switch calls the
+  /// matching callback; without callbacks the card is read-only.
+  final StorageSpot? spot;
+  final ProduceCut? cut;
+  final ValueChanged<StorageSpot>? onSpotChanged;
+  final ValueChanged<ProduceCut>? onCutChanged;
+
   @override
   Widget build(BuildContext context) {
-    final useBy = result.useBy(today);
+    final place = spot ?? result.defaultSpot;
+    final state = cut ?? result.state;
+    final days = result.daysFor(place, state);
+    final useBy = result.useByFor(today, place, state);
     final confidence = result.confidence;
     final unsure = confidence != null && confidence < 0.6;
 
@@ -130,15 +153,29 @@ class ProduceResultView extends StatelessWidget {
           ),
         ],
         const SizedBox(height: 14),
-        _UseWithinPanel(days: result.bestDays, useBy: useBy),
+        _UseWithinPanel(
+          days: days,
+          useBy: useBy,
+          where: result.hasPlan ? place : null,
+          cut: result.hasPlan ? state : null,
+        ),
         const SizedBox(height: 14),
-        _StorageCard(result: result),
+        _StorageCard(
+          result: result,
+          spot: place,
+          cut: state,
+          onSpotChanged: onSpotChanged,
+          onCutChanged: onCutChanged,
+        ),
         if (result.tips.isNotEmpty) ...[
           const SizedBox(height: 14),
           _TipsCard(tips: result.tips),
         ],
         const SizedBox(height: 14),
-        _Footer(fromUsda: result.fromUsda),
+        _Footer(
+          fromUsda: result.usdaFor(place),
+          estimated: result.hasPlan && !result.usdaFor(place),
+        ),
         if (onFullnessChanged != null) ...[
           const SizedBox(height: 14),
           Container(
@@ -366,21 +403,37 @@ class _Thumb extends StatelessWidget {
 
 /// The dark headline panel: how many days to use it in.
 class _UseWithinPanel extends StatelessWidget {
-  const _UseWithinPanel({required this.days, required this.useBy});
+  const _UseWithinPanel({
+    required this.days,
+    required this.useBy,
+    this.where,
+    this.cut,
+  });
 
   final int? days;
   final DateTime? useBy;
 
+  /// Shown as "Whole, in the fridge." when set.
+  final StorageSpot? where;
+  final ProduceCut? cut;
+
   @override
   Widget build(BuildContext context) {
     final d = days;
+    final w = where;
+    final kept = w == null
+        ? ''
+        : '${cut == ProduceCut.cut ? 'Cut' : 'Whole'}, ${placePhrase(w)}. ';
     final String eyebrow;
     final String headline;
     final String detail;
     if (d == null) {
       eyebrow = 'HOW LONG IT KEEPS';
       headline = 'Check it by eye';
-      detail = "We couldn't estimate how long this keeps.";
+      detail = w != null && cut == ProduceCut.cut && w == StorageSpot.counter
+          ? "Cut produce shouldn't sit out more than 2 hours. Keep it in "
+                'the fridge.'
+          : "We couldn't estimate how long this keeps.";
     } else if (d == 0) {
       eyebrow = 'USE WITHIN';
       headline = 'Use today';
@@ -388,7 +441,9 @@ class _UseWithinPanel extends StatelessWidget {
     } else {
       eyebrow = 'USE WITHIN';
       headline = d == 1 ? '1 day' : '$d days';
-      detail = 'Best by ${shortDate(useBy!)}, based on how it looks today.';
+      detail =
+          '${kept}Best by ${shortDate(useBy!)}, based on how it looks '
+          'today.';
     }
 
     return Container(
@@ -448,20 +503,33 @@ class _UseWithinPanel extends StatelessWidget {
   }
 }
 
-/// Counter (or pantry), fridge and freezer side by side, with the place the
-/// server recommends highlighted.
+/// Counter, fridge and freezer side by side, with the place the server
+/// recommends marked. When [onSpotChanged] is set the places can be tapped
+/// to say where it will actually go, and a Whole / Cut switch sits on top.
 class _StorageCard extends StatelessWidget {
-  const _StorageCard({required this.result});
+  const _StorageCard({
+    required this.result,
+    required this.spot,
+    required this.cut,
+    this.onSpotChanged,
+    this.onCutChanged,
+  });
 
   final ProduceResult result;
+  final StorageSpot spot;
+  final ProduceCut cut;
+  final ValueChanged<StorageSpot>? onSpotChanged;
+  final ValueChanged<ProduceCut>? onCutChanged;
 
   @override
   Widget build(BuildContext context) {
-    final first = result.where == StorageSpot.pantry
+    final plan = result.hasPlan;
+    final first = !plan && result.where == StorageSpot.pantry
         ? StorageSpot.pantry
         : StorageSpot.counter;
     final spots = [first, StorageSpot.fridge, StorageSpot.freezer];
-    final where = result.where;
+    final best = plan ? result.defaultSpot : result.where;
+    final pickable = plan && onSpotChanged != null;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -469,12 +537,36 @@ class _StorageCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Text('Where to keep it', style: Ft.sectionTitle),
-          if (where != null) ...[
+          Text(
+            pickable ? 'Where will you keep it?' : 'Where to keep it',
+            style: Ft.sectionTitle,
+          ),
+          if (best != null) ...[
             const SizedBox(height: 2),
             Text(
-              'Best in the ${where.label.toLowerCase()}',
+              'Best ${placePhrase(best)}',
               style: const TextStyle(fontSize: 12.5, color: Ft.muted),
+            ),
+          ],
+          if (plan && onCutChanged != null) ...[
+            const SizedBox(height: 12),
+            SegmentedButton<ProduceCut>(
+              key: const Key('produce_cut'),
+              showSelectedIcon: false,
+              segments: const [
+                ButtonSegment(
+                  value: ProduceCut.whole,
+                  label: Text('Whole'),
+                  icon: Icon(Icons.circle_outlined, size: 16),
+                ),
+                ButtonSegment(
+                  value: ProduceCut.cut,
+                  label: Text('Cut'),
+                  icon: Icon(Icons.content_cut, size: 16),
+                ),
+              ],
+              selected: {cut},
+              onSelectionChanged: (picked) => onCutChanged!(picked.first),
             ),
           ],
           const SizedBox(height: 12),
@@ -486,8 +578,12 @@ class _StorageCard extends StatelessWidget {
                 Expanded(
                   child: _StorageTile(
                     spot: spots[i],
-                    days: result.daysIn(spots[i]),
-                    best: spots[i] == where,
+                    days: plan
+                        ? result.daysFor(spots[i], cut)
+                        : result.daysIn(spots[i]),
+                    best: spots[i] == best,
+                    selected: pickable && spots[i] == spot,
+                    onTap: pickable ? () => onSpotChanged!(spots[i]) : null,
                   ),
                 ),
               ],
@@ -504,29 +600,38 @@ class _StorageTile extends StatelessWidget {
     required this.spot,
     required this.days,
     required this.best,
+    this.selected = false,
+    this.onTap,
   });
 
   final StorageSpot spot;
   final int? days;
   final bool best;
 
+  /// Picked as the place it will go. Without a pick, [best] is highlighted.
+  final bool selected;
+  final VoidCallback? onTap;
+
   @override
   Widget build(BuildContext context) {
     final d = days;
     final value = d == null ? '–' : keepsFor(d);
-    return Semantics(
+    final on = onTap == null ? best : selected;
+    final tile = Semantics(
       label:
           '${spot.label}: ${d == null ? 'not listed' : value}'
           '${best ? ', recommended' : ''}',
+      button: onTap != null,
+      selected: onTap != null && selected,
       excludeSemantics: true,
       child: Container(
         key: Key('produce_storage_${spot.name}'),
         padding: const EdgeInsets.fromLTRB(10, 12, 10, 12),
         decoration: BoxDecoration(
-          color: best ? Ft.greenSoft : Ft.field,
+          color: on ? Ft.greenSoft : Ft.field,
           borderRadius: BorderRadius.circular(Ft.radiusSmall),
           border: Border.all(
-            color: best ? Ft.green : Colors.transparent,
+            color: on ? Ft.green : Colors.transparent,
             width: 1.6,
           ),
         ),
@@ -535,7 +640,7 @@ class _StorageTile extends StatelessWidget {
             Icon(
               _spotIcon(spot),
               size: 22,
-              color: best ? Ft.greenDark : Ft.inkSoft,
+              color: on ? Ft.greenDark : Ft.inkSoft,
             ),
             const SizedBox(height: 6),
             Text(
@@ -545,7 +650,7 @@ class _StorageTile extends StatelessWidget {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
-                color: best ? Ft.greenDark : Ft.muted,
+                color: on ? Ft.greenDark : Ft.muted,
               ),
             ),
             const SizedBox(height: 2),
@@ -557,7 +662,7 @@ class _StorageTile extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w800,
-                  color: best ? Ft.greenDark : Ft.ink,
+                  color: on ? Ft.greenDark : Ft.ink,
                 ),
               ),
             ),
@@ -567,6 +672,17 @@ class _StorageTile extends StatelessWidget {
             ],
           ],
         ),
+      ),
+    );
+    final tap = onTap;
+    if (tap == null) return tile;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: Key('produce_pick_${spot.name}'),
+        onTap: tap,
+        borderRadius: BorderRadius.circular(Ft.radiusSmall),
+        child: tile,
       ),
     );
   }
@@ -623,9 +739,12 @@ class _TipsCard extends StatelessWidget {
 
 /// Source tag and the honest small print.
 class _Footer extends StatelessWidget {
-  const _Footer({required this.fromUsda});
+  const _Footer({required this.fromUsda, this.estimated = false});
 
   final bool fromUsda;
+
+  /// The days for the picked place are the model's estimate (USDA has none).
+  final bool estimated;
 
   @override
   Widget build(BuildContext context) {
@@ -639,6 +758,16 @@ class _Footer extends StatelessWidget {
             icon: Icons.verified_outlined,
             background: Ft.blueSoft,
             foreground: Ft.inkSoft,
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (estimated) ...[
+          const FtPill(
+            key: Key('produce_source_estimate'),
+            text: 'Estimated from the photo (no USDA time)',
+            icon: Icons.auto_awesome_outlined,
+            background: Ft.warnSoft,
+            foreground: Ft.warn,
           ),
           const SizedBox(height: 8),
         ],

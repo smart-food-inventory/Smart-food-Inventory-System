@@ -21,6 +21,9 @@ Hosting it gives it one HTTPS address that works from any network.
      names to try next, e.g. `gpt-4o-mini,model-router`.
    - `OPENAI_DAILY_LIMIT` (optional, default 100): max AI calls per day,
      counted together for dates and produce photos.
+   - `PRODUCE_DETAIL` (optional, default `high`): how closely the AI looks
+     at produce photos. `high` is about 255 image tokens a photo and judges
+     ripeness better; `low` is about 85.
    - `OCR_TOKEN`: any long random string (optional). If set, the app and the
      ESP32 must send the same value (`/ocr` and `/produce`).
    - Google Vision was removed; the date reader and /produce only use Azure.
@@ -38,10 +41,15 @@ If a deployment returns `not_found`, the server just moves to the next name
 and remembers the first one that works until it restarts.
 
 `POST /produce` takes a photo of fruit or vegetables (multipart field
-`image`, or the raw JPEG) and returns the name, how ripe it looks, storage
-tips and shelf life. Fridge days come from the USDA FoodKeeper list when the
-name matches. The photo is shrunk to 512 px first and repeated photos are
-answered from memory, so it costs very little.
+`image`, or the raw JPEG) and returns the name, how ripe it looks, whether
+it's whole or cut, storage tips and how many days it keeps. The AI only says
+what it sees; the days come from the USDA FoodKeeper list
+(`foodkeeper_produce.json`, counter, fridge and freezer) when the name
+matches, moved toward the short end if it looks ripe or overripe. Cut
+produce gets 1-3 days in the fridge. The answer has the days for whole and
+cut in each place (`use_within`), so the app can switch without a new scan.
+The AI's own guess is only used where USDA has no number. The photo is
+shrunk to 512 px first and repeated photos are answered from memory.
 
 The free plan sleeps after 15 minutes without requests. The first scan after
 that takes about a minute while it wakes up. Open `/health` a minute before a

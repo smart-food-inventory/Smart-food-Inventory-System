@@ -153,6 +153,57 @@ void main() {
       expect(r.useBy(DateTime(2026, 11, 19)), DateTime(2026, 12, 10));
     });
 
+    test('reads the whole / cut days for each place', () {
+      final r = parseProduceResponse(
+        '{"ok":true,"name":"Pineapple","state":"cut",'
+        '"storage":{"where":"fridge"},"use_within_days":3,'
+        '"use_within":{'
+        '"whole":{"counter":2,"fridge":7,"freezer":360},'
+        '"cut":{"counter":null,"fridge":3,"freezer":360}},'
+        '"usda_spots":["fridge","freezer"],"ripen_first":true}',
+      );
+      expect(r.hasPlan, isTrue);
+      expect(r.state, ProduceCut.cut);
+      expect(r.ripenFirst, isTrue);
+      expect(r.defaultSpot, StorageSpot.fridge);
+      expect(r.daysFor(StorageSpot.fridge, ProduceCut.whole), 7);
+      expect(r.daysFor(StorageSpot.fridge, ProduceCut.cut), 3);
+      expect(r.daysFor(StorageSpot.counter, ProduceCut.cut), isNull);
+      expect(r.daysFor(StorageSpot.pantry, ProduceCut.whole), 2);
+      expect(r.usdaFor(StorageSpot.fridge), isTrue);
+      expect(r.usdaFor(StorageSpot.counter), isFalse);
+      expect(
+        r.useByFor(
+          DateTime(2026, 11, 19),
+          StorageSpot.freezer,
+          ProduceCut.whole,
+        ),
+        DateTime(2027, 11, 14),
+      );
+    });
+
+    test('an older server without the plan still works', () {
+      final r = parseProduceResponse(banana);
+      expect(r.hasPlan, isFalse);
+      expect(r.state, ProduceCut.whole);
+      expect(r.defaultSpot, StorageSpot.counter);
+      expect(r.daysFor(StorageSpot.fridge, ProduceCut.cut), 3);
+      expect(r.usdaFor(StorageSpot.freezer), isTrue);
+    });
+
+    test('a plan with odd values keeps the good ones', () {
+      final r = parseProduceResponse(
+        '{"ok":true,"name":"Kiwi","state":"sliced",'
+        '"use_within":{"whole":{"fridge":"5","counter":-1},"cut":"nope"},'
+        '"usda_spots":["fridge",7,"garage"]}',
+      );
+      expect(r.state, ProduceCut.whole);
+      expect(r.daysFor(StorageSpot.fridge, ProduceCut.whole), 5);
+      expect(r.daysFor(StorageSpot.counter, ProduceCut.whole), isNull);
+      expect(r.daysFor(StorageSpot.fridge, ProduceCut.cut), isNull);
+      expect(r.usdaSpots, {StorageSpot.fridge});
+    });
+
     test('use within 0 days means today', () {
       final r = parseProduceResponse(
         '{"ok":true,"name":"Avocado","use_within_days":0}',

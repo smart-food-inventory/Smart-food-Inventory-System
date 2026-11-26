@@ -145,6 +145,69 @@ void main() {
     expect(saved.single['fullness'], '🌓 1/2');
   });
 
+  testWidgets('whole / cut and the place picked set the saved date', (
+    tester,
+  ) async {
+    const pineapple = ProduceResult(
+      name: 'Pineapple',
+      category: 'fruit',
+      condition: ProduceCondition.fresh,
+      where: StorageSpot.fridge,
+      useWithinDays: 7,
+      source: 'usda+vision',
+      useWithin: {
+        ProduceCut.whole: {
+          StorageSpot.counter: 3,
+          StorageSpot.fridge: 7,
+          StorageSpot.freezer: 360,
+        },
+        ProduceCut.cut: {
+          StorageSpot.counter: null,
+          StorageSpot.fridge: 3,
+          StorageSpot.freezer: 360,
+        },
+      },
+      usdaSpots: {StorageSpot.fridge, StorageSpot.freezer},
+    );
+    await open(tester, answer: () async => pineapple);
+    await tapKey(tester, 'produce_take_photo');
+    await tapKey(tester, 'produce_confirm');
+
+    // Whole in the fridge is 7 days; cut drops it to 3.
+    expect(find.text('7 days'), findsWidgets);
+    await tester.ensureVisible(find.text('Cut'));
+    await tester.tap(find.text('Cut'));
+    await tester.pumpAndSettle();
+    expect(find.text('3 days'), findsWidgets);
+
+    await tapKey(tester, 'produce_add');
+    expect(saved.single['expiration'], '2026-11-22');
+  });
+
+  testWidgets('picking the freezer saves the freezer date', (tester) async {
+    const carrots = ProduceResult(
+      name: 'Carrots',
+      category: 'vegetable',
+      condition: ProduceCondition.fresh,
+      where: StorageSpot.fridge,
+      source: 'usda+vision',
+      useWithin: {
+        ProduceCut.whole: {
+          StorageSpot.counter: null,
+          StorageSpot.fridge: 21,
+          StorageSpot.freezer: 360,
+        },
+      },
+      usdaSpots: {StorageSpot.fridge, StorageSpot.freezer},
+    );
+    await open(tester, answer: () async => carrots);
+    await tapKey(tester, 'produce_take_photo');
+    await tapKey(tester, 'produce_confirm');
+    await tapKey(tester, 'produce_pick_freezer');
+    await tapKey(tester, 'produce_add');
+    expect(saved.single['expiration'], '2027-11-14');
+  });
+
   testWidgets('not produce: friendly message, Retake opens the camera', (
     tester,
   ) async {

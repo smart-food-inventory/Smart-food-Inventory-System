@@ -224,7 +224,7 @@ def test_produce_happy_path():
     assert body['response_format'] == {'type': 'json_object'}
     assert body['max_completion_tokens'] <= 400
     img = body['messages'][0]['content'][1]['image_url']
-    assert img['detail'] == 'low'
+    assert img['detail'] == 'high'
     import base64
     jpg = base64.b64decode(img['url'].split(',', 1)[1])
     h, w = cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR).shape[:2]
@@ -289,15 +289,87 @@ def test_retries_without_response_format():
     assert 'response_format' in srv.calls[0][1] and 'response_format' not in srv.calls[1][1]
 
 
-def test_foodkeeper_overrides_and_clamps():
-    # Model guessed 7 days in the fridge, USDA says up to 14 for blueberries; strawberries 3.
-    berry = dict(BANANA, name='Strawberries', where='fridge', use_within_days=10,
-                 shelf_life_days={'counter': 1, 'fridge': 7, 'freezer': 240})
-    srv = Server(good={'gpt-4.1-mini'}, answer=reply(berry))
-    out = produce.identify(photo_bytes(), srv)
+def test_photo_detail_can_be_lowered(monkeypatch):
+    monkeypatch.setenv('PRODUCE_DETAIL', 'low')
+    srv = Server(good={'gpt-4.1-mini'})
+    produce.identify(photo_bytes(), srv)
+    assert srv.calls[0][1]['messages'][0]['content'][1]['image_url']['detail'] == 'low'
+    monkeypatch.setenv('PRODUCE_DETAIL', 'nonsense')
+    assert produce.photo_detail() == 'high'
+
+
+def scan(**answer):
+    produce._cache.clear()      # the same test photo every time
+    obj = dict(BANANA, **answer)
+    return produce.identify(photo_bytes(), Server(good={'gpt-4.1-mini'}, answer=reply(obj)))
+
+
+def test_foodkeeper_overrides_the_model():
+    # Model guessed 10 days in the fridge; USDA says strawberries keep 2-3.
+    out = scan(name='Strawberries', where='fridge', use_within_days=10,
+               shelf_life_days={'counter': 1, 'fridge': 7, 'freezer': 240})
     assert out['source'] == 'usda+vision'
-    assert out['shelf_life_days'] == {'counter': 1, 'fridge': 3, 'freezer': 240}
+    assert out['shelf_life_days'] == {'counter': 1, 'fridge': 3, 'freezer': 360}
+    assert out['use_within_days'] == 2           # ripe: middle of 2-3
+    assert out['usda_spots'] == ['fridge', 'freezer']
+
+
+def test_the_model_saying_three_days_no_longer_sticks():
+    out = scan(name='Carrots', category='vegetable', condition='fresh', where='fridge',
+               use_within_days=3, shelf_life_days={'counter': 3, 'fridge': 3, 'freezer': None})
+    assert out['use_within_days'] == 21          # USDA: 2-3 weeks, fresh gets the full time
+    out = scan(name='Pineapple', condition='fresh', where='fridge', use_within_days=3)
+    assert out['use_within_days'] == 7           # USDA: 5-7 days
+
+
+def test_ripe_fruit_that_ripens_first_keeps_the_full_usda_time():
+    out = scan(name='Pineapple', condition='ripe', where='fridge', use_within_days=3)
+    assert out['ripen_first'] is True
+    assert out['use_within']['whole'] == {'counter': 2, 'fridge': 7, 'freezer': 360}
+
+
+def test_unripe_fruit_on_the_counter_gets_time_to_ripen():
+    out = scan(name='Pineapple', condition='fresh', where='counter', use_within_days=5)
+    assert out['use_within_days'] == 5           # 2 days once ripe + ripening time
+    out = scan(name='Pineapple', condition='fresh', where='counter', use_within_days=40)
+    assert out['use_within_days'] == 9           # never more than a week past USDA
+
+
+@pytest.mark.parametrize('condition,days', [
+    ('fresh', 42), ('ripe', 35), ('unknown', 35), ('overripe', 2), ('spoiling', 0),
+])
+def test_condition_moves_the_days(condition, days):
+    out = scan(name='Apples', condition=condition, where='fridge', use_within_days=99)
+    assert out['use_within']['whole']['fridge'] == days
+
+
+def test_cut_produce_goes_in_the_fridge_for_a_few_days():
+    out = scan(name='Pineapple', condition='fresh', where='fridge', state='cut')
+    assert out['state'] == 'cut'
+    assert out['ranges']['cut'] == {'counter': None, 'fridge': [1, 3], 'freezer': [300, 360]}
+    assert out['use_within']['cut'] == {'counter': None, 'fridge': 3, 'freezer': 360}
     assert out['use_within_days'] == 3
+    # Whole stays available so the app can switch back without a new scan.
+    assert out['use_within']['whole']['fridge'] == 7
+
+
+def test_cut_never_outlasts_whole():
+    out = scan(name='Raspberries', condition='fresh', where='fridge', state='cut')
+    whole, cut = out['ranges']['whole']['fridge'], out['ranges']['cut']['fridge']
+    assert cut[1] <= whole[1] and cut[0] <= whole[0]
+
+
+def test_unknown_state_means_whole():
+    assert scan(state='sliced?')['state'] == 'whole'
+
+
+def test_usda_gap_uses_the_model_for_that_place_only():
+    # USDA has no counter time for bananas (only "until ripe").
+    out = scan(name='Banana', condition='ripe', where='counter', use_within_days=4,
+               shelf_life_days={'counter': 5, 'fridge': 9, 'freezer': 90})
+    assert out['usda_spots'] == ['fridge', 'freezer']
+    assert out['use_within']['whole']['counter'] == 4
+    assert out['use_within']['whole']['fridge'] == 3     # USDA, not the model's 9
 
 
 def test_no_foodkeeper_match_keeps_vision_numbers():
@@ -306,6 +378,7 @@ def test_no_foodkeeper_match_keeps_vision_numbers():
     assert out['source'] == 'vision'
     assert out['shelf_life_days']['fridge'] == 7
     assert out['use_within_days'] == 5
+    assert out['usda_spots'] == []
 
 
 @pytest.mark.parametrize('name,fridge', [
