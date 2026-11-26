@@ -21,7 +21,9 @@ Hosting it gives it one HTTPS address that works from any network.
      ESP32 must send the same value (`/ocr` and `/produce`).
    - Optional, produce scanner only: `AZURE_OPENAI_ENDPOINT`,
      `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`,
-     `AZURE_OPENAI_FALLBACKS`, `OPENAI_DAILY_LIMIT`. Without them (or when
+     `AZURE_OPENAI_FALLBACKS`, `OPENAI_DAILY_LIMIT`, `PRODUCE_DETAIL`
+     (`high` by default, about 255 image tokens a photo; `low` is about 85).
+     Without them (or when
      Azure fails) `/produce` uses Google Vision instead, with the same key and
      the same daily limit as the dates.
 4. When it is live, open `https://<your-service>.onrender.com/health`. It
@@ -39,10 +41,15 @@ If a deployment returns `not_found`, the server just moves to the next name
 and remembers the first one that works until it restarts.
 
 `POST /produce` takes a photo of fruit or vegetables (multipart field
-`image`, or the raw JPEG) and returns the name, how ripe it looks, storage
-tips and shelf life. Fridge days come from the USDA FoodKeeper list when the
-name matches. The photo is shrunk to 512 px first and repeated photos are
-answered from memory, so it costs very little.
+`image`, or the raw JPEG) and returns the name, how ripe it looks, whether
+it's whole or cut, storage tips and how many days it keeps. The AI only says
+what it sees; the days come from the USDA FoodKeeper list
+(`foodkeeper_produce.json`, counter, fridge and freezer) when the name
+matches, moved toward the short end if it looks ripe or overripe. Cut
+produce gets 1-3 days in the fridge. The answer has the days for whole and
+cut in each place (`use_within`), so the app can switch without a new scan.
+The AI's own guess is only used where USDA has no number. The photo is
+shrunk to 512 px first and repeated photos are answered from memory.
 
 With Azure, a vision model judges the condition. With Google Vision only
 (`produce_vision.py`), Vision names the item (label detection and object

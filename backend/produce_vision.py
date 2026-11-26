@@ -156,10 +156,10 @@ def judge(words: set, category: str, shares: dict):
     return 'fresh', 'Good color with few brown or dark spots.'
 
 
-def _where(words: set, condition: str) -> str:
+def _where(words: set, condition: str, ripen_first: bool = False) -> str:
     if words & KEEP_IN_PANTRY:
         return 'pantry'
-    if words & RIPEN_FROM_GREEN and condition == 'fresh':
+    if (ripen_first or words & RIPEN_FROM_GREEN) and condition == 'fresh':
         return 'counter'
     return 'fridge'
 
@@ -170,11 +170,6 @@ TIPS = {
     'pantry': ['Keep it somewhere cool, dry and dark.', "Don't wash it until you use it."],
     'fridge': ["Keep it in the crisper drawer.", "Wash it right before eating, not before storing."],
 }
-
-
-def _use_within(row, condition: str):
-    lo, hi = row[4], row[5]
-    return {'fresh': hi, 'ripe': lo, 'overripe': min(2, lo), 'spoiling': 0}.get(condition, lo)
 
 
 def build(res: dict, img) -> dict:
@@ -197,7 +192,12 @@ def build(res: dict, img) -> dict:
         # so only brown counts.
         shares['dark'] = 0.0
     condition, note = judge(words, category, shares)
-    where = _where(words, condition)
+    plan = produce.plan_days(row, condition, {}, None, 'fridge')
+    where = _where(words, condition, plan['ripen_first'])
+    spot = 'counter' if where == 'pantry' else where
+    use_within = plan['use_within']['whole'].get(spot)
+    if use_within is None:
+        use_within = plan['use_within']['whole'].get('fridge')
     tips = list(TIPS[where])
     if condition in ('overripe', 'spoiling'):
         tips.insert(0, 'Cut off soft or brown parts; throw it out if you see mold.')
@@ -209,8 +209,13 @@ def build(res: dict, img) -> dict:
         'condition_note': note,
         'confidence': round(max(0.0, min(1.0, score)), 2),
         'storage': {'where': where, 'tips': tips[:4]},
-        'shelf_life_days': {'counter': None, 'fridge': row[5], 'freezer': None},
-        'use_within_days': _use_within(row, condition),
+        'state': 'whole',
+        'shelf_life_days': {k: (r[1] if r else None) for k, r in plan['ranges']['whole'].items()},
+        'use_within_days': use_within,
+        'use_within': plan['use_within'],
+        'ranges': plan['ranges'],
+        'ripen_first': plan['ripen_first'],
+        'usda_spots': plan['usda_spots'],
         'source': 'usda+vision',
         'model': 'google-vision',
         'cached': False,

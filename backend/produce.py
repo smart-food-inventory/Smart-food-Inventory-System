@@ -1,10 +1,17 @@
 """POST /produce: look at a photo of fruit, vegetables or herbs.
 
 The photo is shrunk to 512 px and sent to the same Azure deployment the date
-reader uses (see cloud_ocr.py), with detail "low" so each photo costs about
-85 image tokens. The model gives the name, how ripe it looks and storage tips.
-When the name matches a USDA FoodKeeper produce entry, the fridge days come
-from USDA instead of the model (foodkeeper_produce.json).
+reader uses (see cloud_ocr.py). At detail "high" a 512 px photo is one tile,
+about 255 image tokens (PRODUCE_DETAIL=low drops it to 85, but the model then
+judges ripeness worse). The model says what it is, how ripe it looks, whether
+it's whole or cut, and gives storage tips.
+
+The days come from USDA FoodKeeper when the name matches one of its produce
+rows (foodkeeper_produce.json): counter, fridge and freezer times, moved
+toward the short end when it looks ripe or overripe. The model's own numbers
+are only used for a place USDA doesn't list, or for produce USDA doesn't have.
+Every answer carries the days for whole and cut, in each place, so the app
+can switch between them without asking again.
 
 Without Azure, Google Vision names the item instead and the condition comes
 from its colors (produce_vision.py). Azure errors also fall back to Vision.
@@ -33,6 +40,13 @@ JPEG_QUALITY = 80
 MAX_OUTPUT_TOKENS = 350
 CACHE_SIZE = 200
 
+# Cut or peeled produce goes in the fridge and keeps 1-3 days (Montana State
+# University Extension). Cut produce shouldn't sit out more than 2 hours, so
+# there is no counter time for it.
+CUT_FRIDGE_DAYS = (1, 3)
+SPOTS = ('counter', 'fridge', 'freezer')
+STATES = ('whole', 'cut')
+
 CATEGORIES = ('fruit', 'vegetable', 'herb', 'other')
 CONDITIONS = ('fresh', 'ripe', 'overripe', 'spoiling', 'unknown')
 PLACES = ('counter', 'fridge', 'pantry', 'freezer')
@@ -44,11 +58,13 @@ PROMPT = (
     '"category" ("fruit", "vegetable", "herb", "other", or "none" if the photo does not show fresh produce), '
     '"condition" ("fresh", "ripe", "overripe", "spoiling" or "unknown"), '
     '"condition_note" (one short sentence about what you see: color, spots, mold, wilting), '
+    '"state" ("whole", or "cut" if it is sliced, peeled or cut open), '
     '"confidence" (number 0 to 1), '
     '"where" (best place to keep it: "counter", "fridge", "pantry" or "freezer"), '
     '"tips" (2 to 4 short storage tips), '
     '"shelf_life_days" (object with integer days or null for "counter", "fridge", "freezer"), '
-    '"use_within_days" (integer, days left for this item given how it looks now). '
+    '"use_within_days" (integer, days left for this item if kept where you said, given how it looks now). '
+    'Give numbers for this specific item, not a default: carrots keep weeks, berries a few days. '
     'Describe only what is visible. Mold, slime or a rotten smell means "spoiling". '
     'If it is not produce, use category "none" and name "None".'
 )
@@ -164,6 +180,11 @@ def parse_json(text: str):
     return obj if isinstance(obj, dict) else None
 
 
+def photo_detail() -> str:
+    d = os.environ.get('PRODUCE_DETAIL', 'high').strip().lower()
+    return d if d in ('low', 'high') else 'high'
+
+
 def _ask(jpg: bytes, urlopen):
     import base64
     payload = {
@@ -174,7 +195,7 @@ def _ask(jpg: bytes, urlopen):
             {'type': 'text', 'text': PROMPT},
             {'type': 'image_url', 'image_url': {
                 'url': 'data:image/jpeg;base64,' + base64.b64encode(jpg).decode('ascii'),
-                'detail': 'low'}},
+                'detail': photo_detail()}},
         ]}],
     }
     try:
@@ -185,6 +206,89 @@ def _ask(jpg: bytes, urlopen):
             payload.pop('response_format')
             return cloud_ocr.chat(payload, urlopen)
         raise
+
+
+def _usda_ranges(row) -> tuple:
+    """({spot: (min, max) or None}, ripen_first) from a FoodKeeper row."""
+    def pair(a, b):
+        lo, hi = row[a] if len(row) > a else None, row[b] if len(row) > b else None
+        if lo is None and hi is None:
+            return None
+        lo = hi if lo is None else lo
+        hi = lo if hi is None else hi
+        return (int(lo), int(hi))
+    ranges = {'fridge': pair(4, 5), 'counter': pair(7, 8), 'freezer': pair(10, 11)}
+    return ranges, bool(row[9]) if len(row) > 9 else False
+
+
+def days_left(rng, condition: str, ripen_first: bool = False):
+    """Days to use it in, from a USDA (min, max) range and how it looks.
+
+    Fresh gets the full time. Ripe gets the middle, except fruit USDA says
+    to ripen first: its times already start at ripe. Overripe gets a day or
+    two, spoiling none. A photo can't tell more than that.
+    """
+    if rng is None:
+        return None
+    lo, hi = rng
+    if condition == 'spoiling':
+        return 0
+    if condition == 'overripe':
+        return max(1, min(lo, 2))
+    if condition == 'fresh' or (condition == 'ripe' and ripen_first):
+        return hi
+    return (lo + hi) // 2
+
+
+def plan_days(row, condition: str, model_life: dict, model_use, spot: str) -> dict:
+    """Days for whole and cut produce in each place.
+
+    USDA wins wherever it has a number. Where it doesn't (or there's no
+    USDA row at all), the model's shelf life for that place is used, and
+    its own use-within guess for the place it recommended.
+    """
+    usda, ripen_first = _usda_ranges(row) if row is not None else ({}, False)
+    whole, used = {}, []
+    for k in SPOTS:
+        if usda.get(k):
+            whole[k] = usda[k]
+            used.append(k)
+        elif model_life.get(k):
+            whole[k] = (model_life[k], model_life[k])
+        else:
+            whole[k] = None
+
+    fridge = whole['fridge']
+    cut = {
+        'counter': None,
+        'fridge': (min(fridge[0], CUT_FRIDGE_DAYS[0]), min(fridge[1], CUT_FRIDGE_DAYS[1]))
+        if fridge else CUT_FRIDGE_DAYS,
+        'freezer': whole['freezer'],
+    }
+
+    use = {'whole': {}, 'cut': {}}
+    for k in SPOTS:
+        use['whole'][k] = days_left(whole[k], condition, ripen_first)
+        use['cut'][k] = days_left(cut[k], condition)
+
+    # Where USDA has nothing for the recommended place, the model's own guess
+    # for this item is better than its generic shelf life, capped by it.
+    if spot in SPOTS and spot not in used and model_use is not None:
+        cap = use['whole'][spot]
+        use['whole'][spot] = model_use if cap is None else min(model_use, cap)
+    # Unripe fruit that ripens on the counter: USDA's counter time starts at
+    # ripe, so add the model's guess for how long it takes to get there.
+    if ripen_first and condition == 'fresh' and whole['counter'] and model_use is not None:
+        hi = whole['counter'][1]
+        use['whole']['counter'] = max(hi, min(model_use, hi + 7))
+
+    as_list = lambda d: {k: (list(v) if v else None) for k, v in d.items()}
+    return {
+        'use_within': use,
+        'ranges': {'whole': as_list(whole), 'cut': as_list(cut)},
+        'ripen_first': ripen_first,
+        'usda_spots': used,
+    }
 
 
 def _build(obj: dict, deployment: str) -> dict:
@@ -208,18 +312,23 @@ def _build(obj: dict, deployment: str) -> dict:
         where = 'fridge'
     tips = obj.get('tips')
     tips = [str(t).strip() for t in tips if str(t).strip()][:4] if isinstance(tips, list) else []
+    state = str(obj.get('state') or '').lower()
+    if state not in STATES:
+        state = 'whole'
     raw_life = obj.get('shelf_life_days') if isinstance(obj.get('shelf_life_days'), dict) else {}
-    life = {k: _int_or_none(raw_life.get(k)) for k in ('counter', 'fridge', 'freezer')}
-    use_within = _int_or_none(obj.get('use_within_days'))
+    model_life = {k: _int_or_none(raw_life.get(k)) for k in SPOTS}
+    model_use = _int_or_none(obj.get('use_within_days'))
+    spot = 'counter' if where == 'pantry' else where
 
-    source = 'vision'
     row = foodkeeper_match(name)
-    if row is not None:
-        life['fridge'] = row[5]    # USDA max fridge days (FoodKeeper has no counter/freezer here)
-        source = 'usda+vision'
-    limit = life['counter' if where == 'pantry' else where]
-    if use_within is not None and limit is not None:
-        use_within = min(use_within, limit)
+    plan = plan_days(row, condition, model_life, model_use, spot)
+    use_within = plan['use_within'][state].get(spot)
+    if use_within is None:
+        for other in ('fridge', 'counter', 'freezer'):
+            if plan['use_within'][state].get(other) is not None:
+                use_within = plan['use_within'][state][other]
+                break
+    life = {k: (r[1] if r else None) for k, r in plan['ranges']['whole'].items()}
 
     return {
         'ok': True,
@@ -229,9 +338,14 @@ def _build(obj: dict, deployment: str) -> dict:
         'condition_note': str(obj.get('condition_note') or '').strip(),
         'confidence': round(confidence, 2),
         'storage': {'where': where, 'tips': tips},
+        'state': state,
         'shelf_life_days': life,
         'use_within_days': use_within,
-        'source': source,
+        'use_within': plan['use_within'],
+        'ranges': plan['ranges'],
+        'ripen_first': plan['ripen_first'],
+        'usda_spots': plan['usda_spots'],
+        'source': 'usda+vision' if row is not None else 'vision',
         'model': deployment,
         'cached': False,
     }
