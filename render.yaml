@@ -8,7 +8,11 @@ services:
     dockerContext: ./backend
     healthCheckPath: /health
     envVars:
-      - key: AZURE_OPENAI_ENDPOINT # https://<resource>.openai.azure.com/
+      - key: GOOGLE_VISION_API_KEY # reads expiration dates
+        sync: false
+      - key: VISION_DAILY_LIMIT # optional, photos per day (default 30)
+        sync: false
+      - key: AZURE_OPENAI_ENDPOINT # optional, only for the produce scanner
         sync: false
       - key: AZURE_OPENAI_API_KEY
         sync: false
