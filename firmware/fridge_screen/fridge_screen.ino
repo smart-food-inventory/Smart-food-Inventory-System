@@ -3299,6 +3299,21 @@ void loop()
     needRedraw = true;
   }
 
+  // ---- barcode scanner on only while the Add page waits for a code ----
+  {
+    static bool scanAsked = false;
+    static unsigned long lastScanAsk = 0;
+    bool want = addOpen && addType == 0 && !addBarcode.length() && !addName.length();
+    if (want && (!scanAsked || millis() - lastScanAsk > 3000)) {
+      MainESP32Serial.println("SCAN_START");
+      lastScanAsk = millis();
+      scanAsked = true;
+    } else if (!want && scanAsked) {
+      MainESP32Serial.println("SCAN_STOP");
+      scanAsked = false;
+    }
+  }
+
   // ---- a barcode from the scanner ----
   if (pendingScan.length()) {
     if (netState == NS_LINKED) { startScan(pendingScan); needRedraw = true; }
