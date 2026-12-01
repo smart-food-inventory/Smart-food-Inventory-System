@@ -701,6 +701,25 @@ uint8_t buf[128];
 
 #define LED_PIN 18
 
+// The LED lights the label only while the camera is in use. Every photo calls
+// ledOn(); loop() turns it off LED_ON_MS after the last one, so a live preview
+// on the fridge screen does not make it blink.
+#define LED_ON_MS 5000
+unsigned long ledOffAt = 0;   // 0 = off
+
+void ledOn() {
+  digitalWrite(LED_PIN, HIGH);
+  ledOffAt = millis() + LED_ON_MS;
+  if (ledOffAt == 0) ledOffAt = 1;
+}
+
+void ledTick() {
+  if (ledOffAt && (long)(millis() - ledOffAt) >= 0) {
+    digitalWrite(LED_PIN, LOW);
+    ledOffAt = 0;
+  }
+}
+
 bool focusDone = false;
 
 // ======================================================
@@ -717,6 +736,88 @@ String lastBarcode = "";
 
 unsigned long lastScanTime = 0;
 const int scanCooldown = 3000;
+
+// ---- Scanner on only when needed --------------------------------------
+// The fridge screen sends SCAN_START every few seconds while its Add page
+// waits for a barcode, and SCAN_STOP when it is done. At startup the scanner
+// (Grow GM65 / GM8xx-style serial commands) is put in command trigger mode,
+// so it only lights up and reads while we trigger it. If the module does not
+// answer these commands it is left in its own mode.
+bool scannerControl = false;        // true when the module answered
+unsigned long scanWantedUntil = 0;  // keep scanning until then (0 = off)
+unsigned long lastTrigger = 0;
+int scanAckSkip = 0;                // bytes of a command reply still to drop
+#define SCAN_HOLD_MS 8000           // stop if the screen stops asking
+#define SCAN_RETRIGGER_MS 4500      // one trigger reads for about 5 s
+
+const uint8_t SCAN_TRIGGER[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x02, 0x01, 0xAB, 0xCD};
+const uint8_t SCAN_HALT[]    = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x02, 0x00, 0xAB, 0xCD};
+
+// One reply (02 00 00 len data.. crc crc): the first data byte, or -1.
+int scannerReply(unsigned long ms) {
+  unsigned long t0 = millis();
+  uint8_t r[16];
+  int n = 0;
+  while (millis() - t0 < ms && n < 16) {
+    if (!ScannerSerial.available()) continue;
+    int b = ScannerSerial.read();
+    if (n == 0 && b != 0x02) continue;
+    r[n++] = (uint8_t)b;
+    if (n >= 4 && n >= 4 + r[3] + 2) break;
+  }
+  if (n >= 5 && r[0] == 0x02 && r[1] == 0x00) return r[4];
+  return -1;
+}
+
+void scannerSetup() {
+  delay(300);
+  while (ScannerSerial.available()) ScannerSerial.read();
+  const uint8_t readMode[] = {0x7E, 0x00, 0x07, 0x01, 0x00, 0x00, 0x01, 0xAB, 0xCD};
+  ScannerSerial.write(readMode, sizeof(readMode));
+  int v = scannerReply(500);
+  if (v < 0) {
+    Serial.println("[SCANNER] no answer to commands - left in its own mode");
+    return;
+  }
+  uint8_t want = (uint8_t)((v & 0xFC) | 0x01);   // bits 1-0 = 01: command trigger
+  if (want != v) {
+    const uint8_t setMode[] = {0x7E, 0x00, 0x08, 0x01, 0x00, 0x00, want, 0xAB, 0xCD};
+    ScannerSerial.write(setMode, sizeof(setMode));
+    if (scannerReply(500) < 0) {
+      Serial.println("[SCANNER] mode change not confirmed - left in its own mode");
+      return;
+    }
+  }
+  scannerControl = true;
+  Serial.printf("[SCANNER] command mode (was 0x%02X); off until the screen asks\n", v);
+}
+
+void scannerWanted() {
+  if (!scanWantedUntil) Serial.println("[SCANNER] on");
+  scanWantedUntil = millis() + SCAN_HOLD_MS;
+  if (scanWantedUntil == 0) scanWantedUntil = 1;
+}
+
+void scannerStop() {
+  if (scanWantedUntil && scannerControl) {
+    ScannerSerial.write(SCAN_HALT, sizeof(SCAN_HALT));
+    Serial.println("[SCANNER] off");
+  }
+  scanWantedUntil = 0;
+  lastTrigger = 0;
+}
+
+void scannerTick() {
+  if (!scannerControl || !scanWantedUntil) return;
+  if ((long)(millis() - scanWantedUntil) >= 0) {
+    scannerStop();
+    return;
+  }
+  if (lastTrigger == 0 || millis() - lastTrigger >= SCAN_RETRIGGER_MS) {
+    ScannerSerial.write(SCAN_TRIGGER, sizeof(SCAN_TRIGGER));
+    lastTrigger = millis();
+  }
+}
 
 // ======================================================
 // CROWPANEL UART
@@ -840,7 +941,7 @@ void sendImage(
     client.println("Camera did not start");
     return;
   }
-  digitalWrite(LED_PIN, HIGH);
+  ledOn();
 
   if (mode == 0) {
     // Live preview for the fridge screen: one quick 320x240 frame, no refocus.
@@ -948,7 +1049,7 @@ uint8_t *takeLabelPhoto(uint32_t &len) {
   // The first frame lets exposure settle; the second one is kept.
   // No DATE_BUSY here: SNAP only takes a photo for the screen to show, and the
   // screen would read DATE_BUSY as "reading the date". The readers send it.
-  digitalWrite(LED_PIN, HIGH);
+  ledOn();
   refocus();
   delay(300);
   cam.takePicture(CAM_IMAGE_MODE_QVGA, CAM_IMAGE_PIX_FMT_JPG);   // quick frame: exposure settles
@@ -1152,6 +1253,9 @@ void handlePhotoRequest(const String &code, bool useLast) {
 void handleBarcode() {
   while (ScannerSerial.available()) {
     char c = ScannerSerial.read();
+    // Replies to our scanner commands (02 00 00 len ...) are not barcodes.
+    if (scanAckSkip > 0) { scanAckSkip--; continue; }
+    if ((uint8_t)c == 0x02) { scanAckSkip = 6; continue; }
 
     if (c == '\n' || c == '\r') {
       String barcode = barcodeBuffer;
@@ -1177,6 +1281,7 @@ void handleBarcode() {
 
       lastBarcode = barcode;
       lastScanTime = millis();
+      scannerStop();   // got one: scanner off until the screen asks again
 
       Serial.println(
         "\nSCANNED: " +
@@ -1256,6 +1361,12 @@ void handlePanelUART() {
         if (panelBuffer == "SCAN_OK") {
           unackedScan = "";
           Serial.printf("Screen got the scan (TX=GPIO%d RX=GPIO%d)\n", panelTx, panelRx);
+        }
+        if (panelBuffer == "SCAN_START") {
+          scannerWanted();   // the Add page is waiting for a barcode
+        }
+        if (panelBuffer == "SCAN_STOP") {
+          scannerStop();
         }
         if (panelBuffer == "SNAP") {
           // The screen's camera page: take one photo for it to show.
@@ -1382,10 +1493,8 @@ void setup() {
     OUTPUT
   );
 
-  digitalWrite(
-    LED_PIN,
-    HIGH
-  );
+  // Lit for the first focus only; loop() turns it off a few seconds later.
+  ledOn();
 
   SPI.begin(
     12,
@@ -1416,6 +1525,7 @@ void setup() {
     RX_PIN,
     TX_PIN
   );
+  scannerSetup();   // scanner off until the screen asks
 
   // ====================================================
   // CROWPANEL
@@ -1502,6 +1612,8 @@ void checkScanAck() {
 }
 
 void loop() {
+  ledTick();
+  scannerTick();
   checkScanAck();
   askScreenForWiFi();
   // BME688
