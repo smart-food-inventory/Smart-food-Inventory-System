@@ -11,25 +11,25 @@ Hosting it gives it one HTTPS address that works from any network.
 2. **New → Blueprint**, pick this repo. Render reads `render.yaml` and builds
    `backend/Dockerfile`.
 3. When it asks for environment variables:
-   - `AZURE_OPENAI_ENDPOINT`, `AZURE_OPENAI_API_KEY`: the professor's Azure
-     OpenAI resource (`https://<resource>.openai.azure.com/` and its key).
-     This reads the expiration dates and checks produce photos.
-   - `AZURE_OPENAI_DEPLOYMENT`: the deployment name to try first, e.g.
-     `gpt-4.1-mini`. A deployment is a name chosen in Azure, not the model
-     name, and we can't see the professor's list.
-   - `AZURE_OPENAI_FALLBACKS` (optional): comma list of other deployment
-     names to try next, e.g. `gpt-4o-mini,model-router`.
-   - `OPENAI_DAILY_LIMIT` (optional, default 100): max AI calls per day,
-     counted together for dates and produce photos.
+   - `GOOGLE_VISION_API_KEY`: an API key from the Google Cloud project
+     "Smart Fridge Vision", restricted to the Cloud Vision API. This reads
+     the expiration dates. The project needs billing linked (the first 1,000
+     reads a month are free).
+   - `VISION_DAILY_LIMIT` (optional, default 30): max Vision reads per day,
+     which keeps a month under the free 1,000.
    - `OCR_TOKEN`: any long random string (optional). If set, the app and the
      ESP32 must send the same value (`/ocr` and `/produce`).
-   - Google Vision was removed; the date reader and /produce only use Azure.
+   - Optional, produce scanner only: `AZURE_OPENAI_ENDPOINT`,
+     `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`,
+     `AZURE_OPENAI_FALLBACKS`, `OPENAI_DAILY_LIMIT`. Without them `/produce`
+     answers "unavailable"; dates are not affected.
 4. When it is live, open `https://<your-service>.onrender.com/health`. It
    should say `"Server is running"`.
 
-### If the AI part seems off
+### If the date reader or the AI part seems off
 
-Open `https://<your-service>.onrender.com/ai/status`. It shows which
+Open `https://<your-service>.onrender.com/ai/status`. `vision_configured`
+and `vision_reads_today` show the date reader. For the produce scanner it shows which
 deployment answered, what was tried (`ok`, `not_found`, `error: ...`), how
 many calls were used today and the daily limit. It never shows the key.
 Add `?probe=1` to send one tiny text-only request to every candidate

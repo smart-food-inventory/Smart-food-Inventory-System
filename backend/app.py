@@ -8,7 +8,7 @@ import os
 import shutil
 import date_parser  # expiration date formats (backend/date_parser.py)
 import photo_ocr    # phone photos: find, crop, rotate the label
-import cloud_ocr     # Azure OpenAI reader + deployment fallback (see cloud_ocr.py)
+import cloud_ocr     # Google Vision date reader (see cloud_ocr.py)
 import produce       # POST /produce: fruit / vegetable photo check
 import socket
 from collections import Counter
@@ -569,7 +569,8 @@ PHOTO_OCR_TIMEOUT = 25   # seconds per Tesseract run on a phone photo
 def ocr_photo(img):
     """Read the expiration date from a phone photo.
 
-    The cloud reader (cloud_ocr.py) goes first when a key is set. It handles
+    Google Vision (cloud_ocr.py) goes first when GOOGLE_VISION_API_KEY is
+    set, and date_parser picks the expiration date from its text. It handles
     shiny packaging, dot-matrix print and sideways text. Tesseract
     (photo_ocr.py) is the fallback. Nothing is written to disk.
     """
@@ -583,10 +584,10 @@ def ocr_photo(img):
             texts.append(text.replace('\n', ' / '))
             found = date_parser.find_expiration(text)
             source = 'cloud_ai'
-            print(f"  [PHOTO] AI: {text.replace(chr(10), ' / ')[:120]!r} -> {found} "
+            print(f"  [PHOTO] Vision: {text.replace(chr(10), ' / ')[:120]!r} -> {found} "
                   f"({time.time() - started:.1f}s)", flush=True)
         except RuntimeError as e:
-            print(f"  [PHOTO] AI failed, using Tesseract: {e} "
+            print(f"  [PHOTO] Vision failed, using Tesseract: {e} "
                   f"({time.time() - started:.1f}s)", flush=True)
     # Tesseract is slow on a hosted server, so it only runs when the cloud
     # reader could not answer at all. A cloud answer of "no date" is trusted.
