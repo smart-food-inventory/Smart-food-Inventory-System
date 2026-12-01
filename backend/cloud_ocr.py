@@ -1,27 +1,22 @@
-"""Read the expiration date in a photo with Azure OpenAI (or plain OpenAI).
+"""Read the text in a photo with Google Cloud Vision.
 
-The model is asked for the expiration date only, so it can tell BEST BY apart
-from MFG / LOT codes. It answers with one line like "EXP 2026-11-07" (or
-"NONE"), which date_parser understands. Google Vision is not used.
+The expiration date reader sends the photo to Google Vision
+(DOCUMENT_TEXT_DETECTION) and gets back all the text printed on the label.
+date_parser then picks the expiration date: dates after EXP / BEST BY /
+USE BY ... win, and dates after MFG / PACKED / LOT are never used.
 
-Azure OpenAI (the class's resource):
-    AZURE_OPENAI_ENDPOINT     https://<resource>.openai.azure.com/
-    AZURE_OPENAI_API_KEY      the key from the Azure portal
-    AZURE_OPENAI_DEPLOYMENT   deployment to try first (default gpt-4.1-mini)
-    AZURE_OPENAI_FALLBACKS    optional, comma list tried next
-    AZURE_OPENAI_API_VERSION  2024-12-01-preview (default)
-After those it tries gpt-4.1-mini, gpt-4o-mini, model-router. A 404
-(DeploymentNotFound) moves on to the next name and the first one that answers
-is remembered. GET /ai/status shows what was tried (add ?probe=1 to test them).
-Plain OpenAI instead: OPENAI_API_KEY (+ optional OPENAI_MODEL).
+    GOOGLE_VISION_API_KEY   API key from the Smart Fridge Vision project,
+                            restricted to the Cloud Vision API
+    VISION_DAILY_LIMIT      optional, photos per day (default 30). 30 a day
+                            stays under Vision's 1,000 free reads a month.
 
-Keys come from environment variables (Render > Environment, or a Codespaces
-secret). They are never stored in the code. Any failure raises RuntimeError
-so the caller can fall back to Tesseract.
+The key comes from an environment variable (Render > Environment). It is
+never stored in the code. Any failure raises RuntimeError so the caller can
+fall back to Tesseract.
 
-Spending limit: OPENAI_DAILY_LIMIT calls per day (default 100), shared by the
-date reader and /produce. Past that, OpenAI is skipped until the next day
-(UTC). The server log shows which model answered and how many tokens it used.
+The Azure OpenAI code further down is no longer used for dates. It is kept
+only for the produce scanner (/produce, see produce.py), which stays off
+unless the AZURE_OPENAI_* variables are set.
 """
 from __future__ import annotations
 
@@ -37,9 +32,80 @@ from datetime import datetime, timezone
 
 import cv2
 
-TIMEOUT = 45   # seconds; the model router can take 20+ s when it picks a slow model
+TIMEOUT = 45   # seconds
 
-# ---- OpenAI
+# ---- Google Vision (expiration dates)
+VISION_URL = 'https://vision.googleapis.com/v1/images:annotate'
+VISION_MAX_SIDE = 1600   # small dot-matrix print stays readable
+VISION_QUALITY = 90
+
+_vision_lock = threading.Lock()
+_vision_day = ''
+_vision_count = 0
+
+
+def vision_key() -> str:
+    return os.environ.get('GOOGLE_VISION_API_KEY', '').strip()
+
+
+def vision_daily_limit() -> int:
+    try:
+        return int(os.environ.get('VISION_DAILY_LIMIT', '30'))
+    except ValueError:
+        return 30
+
+
+def vision_reads_today() -> int:
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    with _vision_lock:
+        return _vision_count if today == _vision_day else 0
+
+
+def take_vision_slot() -> bool:
+    """Count one Vision read against today's limit. False when it is used up."""
+    global _vision_day, _vision_count
+    today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
+    with _vision_lock:
+        if today != _vision_day:
+            _vision_day, _vision_count = today, 0
+        if _vision_count >= vision_daily_limit():
+            return False
+        _vision_count += 1
+        return True
+
+
+def read_text_vision(img, urlopen=urllib.request.urlopen) -> str:
+    """All the text Google Vision finds in the photo ('' when there is none)."""
+    key = vision_key()
+    if not key:
+        raise RuntimeError('GOOGLE_VISION_API_KEY is not set')
+    if not take_vision_slot():
+        raise RuntimeError(f'Vision daily limit reached ({vision_daily_limit()} photos)')
+    body = json.dumps({'requests': [{
+        'image': {'content': _jpeg_b64(img, VISION_MAX_SIDE, VISION_QUALITY)},
+        'features': [{'type': 'DOCUMENT_TEXT_DETECTION'}],
+        'imageContext': {'languageHints': ['en', 'es']},
+    }]}).encode('utf-8')
+    req = urllib.request.Request(f'{VISION_URL}?key={key}', data=body,
+                                 headers={'Content-Type': 'application/json'})
+    try:
+        with urlopen(req, timeout=TIMEOUT) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as e:
+        detail = e.read()[:300].decode('utf-8', 'replace')
+        raise RuntimeError(f'Vision HTTP {e.code}: {detail}') from None
+    except Exception as e:   # timeout, DNS, no network ...
+        raise RuntimeError(f'Vision unreachable: {e}') from None
+    try:
+        res = data['responses'][0]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError(f'Vision: unexpected reply {str(data)[:200]}') from None
+    if 'error' in res:
+        raise RuntimeError('Vision error: ' + str(res['error'].get('message', res['error'])))
+    return (res.get('fullTextAnnotation') or {}).get('text', '')
+
+
+# ---- Azure OpenAI (produce scanner only)
 OPENAI_URL = 'https://api.openai.com/v1/chat/completions'
 
 
@@ -146,10 +212,7 @@ def reads_today() -> int:
 
 
 def take_openai_slot() -> bool:
-    """Count one OpenAI call against today's limit. False when it is used up.
-
-    Shared by the expiration-date reader and /produce.
-    """
+    """Count one OpenAI call against today's limit. False when it is used up."""
     global _day, _count
     today = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     with _lock:
@@ -256,7 +319,7 @@ def probe(urlopen=urllib.request.urlopen, force: bool = False) -> dict:
 
 
 def status(do_probe: bool = False, urlopen=urllib.request.urlopen) -> dict:
-    """What /ai/status returns. Never includes the key."""
+    """What /ai/status returns. Never includes a key."""
     configured = bool(openai_key())
     ep = azure_endpoint()
     host = (urlparse(ep).hostname or '') if ep else ('api.openai.com' if configured else '')
@@ -264,6 +327,10 @@ def status(do_probe: bool = False, urlopen=urllib.request.urlopen) -> dict:
     if do_probe and configured:
         tried = probe(urlopen)
     return {
+        'date_reader': 'google_vision',
+        'vision_configured': bool(vision_key()),
+        'vision_reads_today': vision_reads_today(),
+        'vision_daily_limit': vision_daily_limit(),
         'configured': configured,
         'endpoint_host': host,
         'active_deployment': _active or None,
@@ -285,6 +352,7 @@ def _jpeg_b64(img, max_side: int, quality: int) -> str:
 
 
 def read_text_openai(img, urlopen=urllib.request.urlopen) -> str:
+    """The old Azure date reader. Not used by app.py anymore; kept for tests."""
     if not openai_key():
         raise RuntimeError('OPENAI_API_KEY is not set')
     if not take_openai_slot():
@@ -312,15 +380,13 @@ def read_text_openai(img, urlopen=urllib.request.urlopen) -> str:
     return '' if answer.upper().startswith('NONE') else answer
 
 
-# ---- used by app.py
+# ---- used by app.py (expiration dates)
 def is_configured() -> bool:
-    return bool(openai_key())
+    return bool(vision_key())
 
 
 def read_text(img, urlopen=urllib.request.urlopen) -> str:
-    """Text to search for the date, from Azure OpenAI (or OpenAI)."""
-    if not openai_key():
-        raise RuntimeError('AZURE_OPENAI_API_KEY / OPENAI_API_KEY is not set')
-    text = read_text_openai(img, urlopen)
-    print(f'  [PHOTO] OpenAI ({active_deployment() or openai_model()}): {text!r}')
+    """Text to search for the date, from Google Vision."""
+    text = read_text_vision(img, urlopen)
+    print(f"  [PHOTO] Vision: {text.replace(chr(10), ' / ')[:200]!r}", flush=True)
     return text
