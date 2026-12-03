@@ -6,6 +6,9 @@ reader uses (see cloud_ocr.py), with detail "low" so each photo costs about
 When the name matches a USDA FoodKeeper produce entry, the fridge days come
 from USDA instead of the model (foodkeeper_produce.json).
 
+Without Azure, Google Vision names the item instead and the condition comes
+from its colors (produce_vision.py). Azure errors also fall back to Vision.
+
 Same photo twice = same answer from a small in-memory cache, no new API call.
 Nothing is written to disk.
 """
@@ -23,6 +26,7 @@ import cv2
 import numpy as np
 
 import cloud_ocr
+import produce_vision
 
 MAX_SIDE = 512
 JPEG_QUALITY = 80
@@ -247,13 +251,19 @@ def identify(raw: bytes, urlopen=urllib.request.urlopen) -> dict:
             return dict(hit, cached=True)
 
     if not cloud_ocr.openai_key():
+        if cloud_ocr.vision_key():
+            return _remember(key, produce_vision.identify(jpg, urlopen))
         return _fail('unavailable', 'Produce check is not set up on this server.')
     if not cloud_ocr.take_openai_slot():
+        if cloud_ocr.vision_key():
+            return _remember(key, produce_vision.identify(jpg, urlopen))
         return _fail('limit', 'Daily photo limit reached. Try again tomorrow.')
     try:
         data, deployment = _ask(jpg, urlopen)
     except cloud_ocr.CloudError as e:
         print(f'  [PRODUCE] {e}', flush=True)
+        if cloud_ocr.vision_key():
+            return _remember(key, produce_vision.identify(jpg, urlopen))
         return _fail('unavailable', 'The photo reader is not available right now. Try again soon.')
     try:
         content = data['choices'][0]['message']['content']
@@ -265,7 +275,13 @@ def identify(raw: bytes, urlopen=urllib.request.urlopen) -> dict:
     result = _build(obj, deployment)
     print(f"  [PRODUCE] {result.get('name') or result.get('error')} "
           f"({result.get('source', '-')}, {deployment})", flush=True)
-    if result['ok']:
+    return _remember(key, result)
+
+
+def _remember(key: str, result: dict) -> dict:
+    """Keep good answers so the same photo again costs nothing."""
+    if result.get('ok'):
+        print(f"  [PRODUCE] {result['name']} {result['condition']} ({result['model']})", flush=True)
         with _lock:
             _cache[key] = result
             while len(_cache) > CACHE_SIZE:
