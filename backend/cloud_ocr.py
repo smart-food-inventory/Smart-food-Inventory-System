@@ -331,6 +331,8 @@ def status(do_probe: bool = False, urlopen=urllib.request.urlopen) -> dict:
         'vision_configured': bool(vision_key()),
         'vision_reads_today': vision_reads_today(),
         'vision_daily_limit': vision_daily_limit(),
+        'produce_reader': ('azure' if configured else
+                           'google_vision' if vision_key() else None),
         'configured': configured,
         'endpoint_host': host,
         'active_deployment': _active or None,

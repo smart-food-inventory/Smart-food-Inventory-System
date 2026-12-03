@@ -21,8 +21,9 @@ Hosting it gives it one HTTPS address that works from any network.
      ESP32 must send the same value (`/ocr` and `/produce`).
    - Optional, produce scanner only: `AZURE_OPENAI_ENDPOINT`,
      `AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_DEPLOYMENT`,
-     `AZURE_OPENAI_FALLBACKS`, `OPENAI_DAILY_LIMIT`. Without them `/produce`
-     answers "unavailable"; dates are not affected.
+     `AZURE_OPENAI_FALLBACKS`, `OPENAI_DAILY_LIMIT`. Without them (or when
+     Azure fails) `/produce` uses Google Vision instead, with the same key and
+     the same daily limit as the dates.
 4. When it is live, open `https://<your-service>.onrender.com/health`. It
    should say `"Server is running"`.
 
@@ -42,6 +43,14 @@ and remembers the first one that works until it restarts.
 tips and shelf life. Fridge days come from the USDA FoodKeeper list when the
 name matches. The photo is shrunk to 512 px first and repeated photos are
 answered from memory, so it costs very little.
+
+With Azure, a vision model judges the condition. With Google Vision only
+(`produce_vision.py`), Vision names the item (label detection and object
+localization, two of the 1,000 free units a month each) and the condition
+comes from the item's colors: mostly brown or dark means overripe or spoiling,
+still green means not ripe yet. Items that are dark by nature (avocados,
+potatoes, plums ...) get "unknown". `/ai/status` shows `produce_reader`:
+`azure`, `google_vision` or `null`.
 
 The free plan sleeps after 15 minutes without requests. The first scan after
 that takes about a minute while it wakes up. Open `/health` a minute before a
