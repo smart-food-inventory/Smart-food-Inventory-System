@@ -324,6 +324,27 @@ volatile uint32_t climateAckTs = 0;    // saved: tell the terminal from the UI l
 
 void queueClimate(const String &csv);
 
+// System 2's battery, forwarded by the main terminal ("BATT:<volts>") after
+// each sensor packet. Shown in the header and saved for the app.
+extern bool needRedraw;
+volatile float battVolts = -1;         // -1 = never heard
+volatile uint32_t battAtMs = 0;        // millis() of the last report
+#define BATT_STALE_MS (15UL * 60UL * 1000UL)   // hide it after 15 min of silence
+#define BATT_LOW_PCT 20
+
+// Rough charge of one Li-ion cell from its voltage (resting, no load).
+int battPercent(float v)
+{
+  static const float V[] = {3.30f, 3.40f, 3.50f, 3.60f, 3.70f, 3.80f, 3.90f, 4.00f, 4.10f, 4.20f};
+  static const int   P[] = {0,     5,     10,    20,    35,    50,    65,    80,    90,    100};
+  if (v <= V[0]) return 0;
+  for (int i = 1; i < 10; i++)
+    if (v <= V[i]) return P[i - 1] + (int)lroundf((v - V[i - 1]) / (V[i] - V[i - 1]) * (P[i] - P[i - 1]));
+  return 100;
+}
+
+bool battKnown() { return battVolts >= 0 && millis() - battAtMs < BATT_STALE_MS; }
+
 void handleUART()
 {
   if (climateAckTs) {
@@ -364,6 +385,15 @@ void handleUART()
         } else if (uartMessage.startsWith("CLIMATE:")) {
           lastHeartbeatReceived = millis();
           queueClimate(uartMessage.substring(8));
+        } else if (uartMessage.startsWith("BATT:")) {
+          lastHeartbeatReceived = millis();
+          float v = uartMessage.substring(5).toFloat();
+          if (v > 2.5f && v < 4.6f) {
+            int before = battKnown() ? battPercent(battVolts) : -1;
+            battVolts = v;
+            battAtMs = millis();
+            if (battPercent(v) != before) needRedraw = true;
+          }
         } else if (uartMessage == "WIFI?") {
           // The main terminal has no Wi-Fi: hand it the network this screen is on.
           lastHeartbeatReceived = millis();
@@ -902,6 +932,25 @@ void climateFlush()
   xSemaphoreGive(dataMutex);
 }
 
+// Saves System 2's battery to users/<household>/climate/battery for the app:
+// when the percentage moves by 2 or more, and at least every 10 minutes.
+void batteryFlush()
+{
+  static uint32_t lastSave = 0;
+  static int lastPct = -100;
+  if (!battKnown() || !clockReady()) return;
+  float v = battVolts;
+  int pct = battPercent(v);
+  if (abs(pct - lastPct) < 2 && lastSave && millis() - lastSave < 10UL * 60UL * 1000UL) return;
+  char body[80];
+  snprintf(body, sizeof(body), "{\"v\":%.2f,\"pct\":%d,\"ts\":%lu}", v, pct,
+           (unsigned long)time(nullptr));
+  int code = dbRequest("PUT", "/users/" + ownerUid + "/climate/battery", String(body), nullptr);
+  Serial.printf("[BATTERY] %.2f V %d%% -> %d\n", v, pct, code);
+  lastSave = millis();
+  if (code == 200) lastPct = pct;
+}
+
 // Loads users/<owner>/fridge_items. Returns HTTP code.
 int fetchItems()
 {
@@ -1319,6 +1368,7 @@ void netTask(void *)
 
     // --- climate window from the main terminal ---
     if (netState == NS_LINKED) climateFlush();
+    if (netState == NS_LINKED) batteryFlush();
 
     // --- items ---
     if (netState == NS_LINKED && (lastPoll == 0 || millis() - lastPoll > POLL_MS)) {
@@ -1812,6 +1862,7 @@ int connectSaved()
 #define HIT_A_SCANPROD 26
 #define HIT_C_USE     27
 #define HIT_A_PMENU   28   // produce drop-down: open / close
+#define HIT_CHART     29   // Produce filter: list <-> chart
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -1833,6 +1884,8 @@ const Hit *hitAt(int x, int y)
 std::vector<Item> uiItems;       // copy of sharedItems, with days filled in
 std::vector<int>  visible;       // indexes into uiItems after filter
 int    filterIdx = 0;            // 0 All, 1 Produce, 2 Packaged, 3 Leftovers
+bool   chartMode = false;        // Produce filter shown as a days-left chart
+#define CHART_ROWS 8
 int    page = 0;
 int    detailIdx = -1;           // index into uiItems, -1 = no sheet open
 String detailKey = "";
@@ -2187,9 +2240,13 @@ void drawHeader(LovyanGFX &g, bool showSettings)
                                    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     int h12 = t.tm_hour % 12; if (h12 == 0) h12 = 12;
     char buf[40];
-    snprintf(buf, sizeof(buf), "%s, %s %d   %d:%02d %s", DAYS[t.tm_wday], MONTHS[t.tm_mon],
-             t.tm_mday, h12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
-    g.setFont(&fonts::FreeSans12pt7b);
+    if (battKnown())                     // shorter, to make room for the battery
+      snprintf(buf, sizeof(buf), "%s %d  %d:%02d %s", MONTHS[t.tm_mon],
+               t.tm_mday, h12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+    else
+      snprintf(buf, sizeof(buf), "%s, %s %d   %d:%02d %s", DAYS[t.tm_wday], MONTHS[t.tm_mon],
+               t.tm_mday, h12, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+    g.setFont(battKnown() ? &fonts::FreeSansBold9pt7b : &fonts::FreeSans12pt7b);
     g.setTextColor(C_INK_SOFT);
     g.setTextDatum(textdatum_t::middle_right);
     g.drawString(buf, showSettings ? 640 : 780, 34);
@@ -2202,6 +2259,22 @@ void drawHeader(LovyanGFX &g, bool showSettings)
     g.setFont(&fonts::FreeSansBold12pt7b);
     drawTempF(g, "", toF(c->t), "  " + String((int)lroundf(c->h)) + "%", 272, 35,
               warm ? C_WARN : C_GREEN_DARK);
+  }
+
+  // System 2 battery: outline with a fill bar, then the percentage
+  if (battKnown()) {
+    int pct = battPercent(battVolts);
+    bool low = pct <= BATT_LOW_PCT;
+    uint32_t fg = low ? C_DANGER : C_GREEN_DARK;
+    g.fillSmoothRoundRect(414, 14, 92, 40, 20, low ? C_DANGER_SFT : C_GREEN_SOFT);
+    g.drawRoundRect(426, 26, 26, 16, 3, fg);
+    g.fillRect(452, 30, 3, 8, fg);
+    int fw = (22 * pct + 50) / 100;
+    if (fw > 0) g.fillRect(428, 28, fw, 12, fg);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(fg);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString((String(pct) + "%").c_str(), 460, 35);
   }
 
   if (showSettings) {
@@ -2719,11 +2792,75 @@ void drawAddSheet(LovyanGFX &g)
   if (camOpen) drawCamPopup(g);
 }
 
+// Produce as a bar chart: one row per item, soonest first, bar length =
+// days left (up to 14), colored like the cards. Tap a row for its sheet.
+void drawProduceChart(LovyanGFX &g, int start)
+{
+  const int top = 176, x0 = 210, bw = 480, maxDays = 14;
+  g.fillSmoothRoundRect(16, top, 768, 252, 16, C_CARD);
+  g.drawRoundRect(16, top, 768, 252, 16, C_BORDER_SFT);
+
+  int fresh = 0, soon = 0, gone = 0;
+  for (int i : visible) {
+    const Item &it = uiItems[i];
+    if (!it.hasDays) continue;
+    if (it.days <= 0) gone++;
+    else if (it.days <= EXPIRING_SOON_DAYS) soon++;
+    else fresh++;
+  }
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.setTextColor(C_INK);
+  g.drawString("Days left", 32, top + 18);
+  g.setTextDatum(textdatum_t::middle_right);
+  g.setTextColor(C_INK_SOFT);
+  g.drawString((String("Fresh ") + fresh + "   Use soon " + soon + "   Expired " + gone).c_str(), 768, top + 18);
+  // scale: 0, 1 week, 2 weeks
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  g.setTextDatum(textdatum_t::middle_center);
+  for (int d = 0; d <= maxDays; d += 7) {
+    int x = x0 + bw * d / maxDays;
+    g.drawFastVLine(x, top + 34, 8 * 26, C_BORDER_SFT);
+    g.drawString(d == 0 ? "0" : d == 7 ? "1 wk" : "2 wk+", x, top + 244);
+  }
+
+  for (int r = 0; r < CHART_ROWS && start + r < (int)visible.size(); r++) {
+    int idx = visible[start + r];
+    const Item &it = uiItems[idx];
+    int y = top + 36 + r * 26;
+    uint32_t fg, bg;
+    statusColors(it, fg, bg);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_INK);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString(ellipsize(g, it.name, 165).c_str(), 32, y + 10);
+    g.fillSmoothRoundRect(x0, y + 3, bw, 14, 7, C_BORDER_SFT);
+    String label;
+    if (!it.hasDays) label = "No date";
+    else if (it.days < 0) label = "Expired";
+    else if (it.days == 0) label = "Today";
+    else label = String(it.days) + (it.days == 1 ? " day" : " days");
+    if (it.hasDays) {
+      int d = it.days < 0 ? 0 : (it.days > maxDays ? maxDays : it.days);
+      int w = bw * d / maxDays;
+      if (w < 14) w = 14;                 // expired / today still shows a stub
+      g.fillSmoothRoundRect(x0, y + 3, w, 14, 7, fg);
+    }
+    g.setTextColor(fg);
+    g.drawString(label.c_str(), x0 + bw + 12, y + 10);
+    addHit(16, y - 1, 768, 26, HIT_CARD, idx);
+  }
+  g.setTextDatum(textdatum_t::top_left);
+}
+
 void drawHome()
 {
   nHits = 0;
   rebuildVisible();
-  int pages = std::max(1, (int)((visible.size() + PER_PAGE - 1) / PER_PAGE));
+  bool chart = chartMode && filterIdx == 1;
+  int per = chart ? CHART_ROWS : PER_PAGE;
+  int pages = std::max(1, (int)((visible.size() + per - 1) / per));
   if (page >= pages) page = pages - 1;
   if (page < 0) page = 0;
 
@@ -2782,6 +2919,16 @@ void drawHome()
     addHit(cx, 122, w, 50, HIT_CHIP, f);
     cx += w + 10;
   }
+  if (filterIdx == 1) {                // Produce: switch between cards and the chart
+    const char *label = chart ? "List" : "Chart";
+    g.fillSmoothRoundRect(664, 128, 120, 38, 19, chart ? C_GREEN_SOFT : C_CARD);
+    g.drawRoundRect(664, 128, 120, 38, 19, chart ? C_GREEN : C_BORDER);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_GREEN_DARK);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(label, 724, 147);
+    addHit(656, 122, 136, 50, HIT_CHART, 0);
+  }
   g.setTextDatum(textdatum_t::top_left);
 
   // --- items ---
@@ -2796,6 +2943,8 @@ void drawHome()
     g.setTextColor(C_MUTED);
     if (empty) g.drawString("Scan a barcode or add items in the FreshTrack app.", 400, GRID_Y + 145);
     g.setTextDatum(textdatum_t::top_left);
+  } else if (chart) {
+    drawProduceChart(g, page * per);
   } else {
     int start = page * PER_PAGE;
     for (int i = 0; i < PER_PAGE && start + i < (int)visible.size(); i++) {
@@ -3094,6 +3243,11 @@ void handleTap(int x, int y)
       break;
     case HIT_CHIP:
       filterIdx = h->idx;
+      page = 0;
+      needRedraw = true;
+      break;
+    case HIT_CHART:
+      chartMode = !chartMode;
       page = 0;
       needRedraw = true;
       break;

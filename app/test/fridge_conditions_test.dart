@@ -4,6 +4,7 @@ import 'package:smart_fridge/utils/climate.dart';
 import 'package:smart_fridge/utils/food_keeper.dart';
 import 'package:smart_fridge/screens/fridge_climate_screen.dart';
 import 'package:smart_fridge/utils/inventory.dart';
+import 'package:smart_fridge/utils/sensor_battery.dart';
 import 'package:smart_fridge/widgets/fridge_conditions.dart';
 
 final noon = DateTime(2026, 11, 12, 12);
@@ -41,6 +42,7 @@ Future<void> pump(
   WidgetTester tester,
   List<ClimateWindow> w, {
   VoidCallback? onTap,
+  SensorBattery? battery,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
@@ -48,6 +50,7 @@ Future<void> pump(
         body: FridgeConditionsCard(
           items: items,
           windows: Stream.value(w),
+          battery: battery == null ? null : Stream.value(battery),
           foodKeeper: keeper,
           now: noon,
           onTap: onTap,
@@ -112,5 +115,36 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(FridgeClimateScreen), findsOneWidget);
     expect(find.byKey(const Key('temp_stats')), findsOneWidget);
+  });
+
+  testWidgets('shows the sensor battery when it has reported', (tester) async {
+    await pump(
+      tester,
+      [at(10, 3)],
+      battery: SensorBattery(
+        volts: 3.95,
+        percent: 72,
+        at: noon.subtract(const Duration(minutes: 5)),
+      ),
+    );
+    expect(find.text('Sensor battery 72%'), findsOneWidget);
+  });
+
+  testWidgets('low battery asks to charge it', (tester) async {
+    await pump(
+      tester,
+      [at(10, 3)],
+      battery: SensorBattery(
+        volts: 3.5,
+        percent: 10,
+        at: noon.subtract(const Duration(minutes: 5)),
+      ),
+    );
+    expect(find.text('Sensor battery 10% - charge it soon'), findsOneWidget);
+  });
+
+  testWidgets('no battery line when it has not reported', (tester) async {
+    await pump(tester, [at(10, 3)]);
+    expect(find.byKey(const Key('sensor_battery')), findsNothing);
   });
 }
