@@ -327,6 +327,9 @@ void queueClimate(const String &csv);
 // System 2's battery, forwarded by the main terminal ("BATT:<volts>") after
 // each sensor packet. Shown in the header and saved for the app.
 extern bool needRedraw;
+bool statsOpen = false;                // Stats page instead of the home page
+int  statsTab = 0;                     // 0 Fridge, 1 Food
+int  statsPage = 0;                    // Food tab: page of the days-left bars
 volatile float battVolts = -1;         // -1 = never heard
 volatile uint32_t battAtMs = 0;        // millis() of the last report
 #define BATT_STALE_MS (15UL * 60UL * 1000UL)   // hide it after 15 min of silence
@@ -344,6 +347,13 @@ int battPercent(float v)
 }
 
 bool battKnown() { return battVolts >= 0 && millis() - battAtMs < BATT_STALE_MS; }
+
+// System 2's latest single reading ("LIVE:t,h,p,g": C, %, hPa, kOhm), sent by
+// the main terminal after every packet. The 30-minute averages are separate.
+float liveT = 0, liveH = 0, liveP = 0, liveG = 0;
+uint32_t liveAtMs = 0;                 // 0 = never
+#define LIVE_STALE_MS (15UL * 60UL * 1000UL)
+bool liveKnown() { return liveAtMs && millis() - liveAtMs < LIVE_STALE_MS; }
 
 void handleUART()
 {
@@ -385,6 +395,22 @@ void handleUART()
         } else if (uartMessage.startsWith("CLIMATE:")) {
           lastHeartbeatReceived = millis();
           queueClimate(uartMessage.substring(8));
+        } else if (uartMessage.startsWith("LIVE:")) {
+          lastHeartbeatReceived = millis();
+          float v[4];
+          int n = 0, from = 5;
+          while (n < 4) {
+            int c = uartMessage.indexOf(',', from);
+            v[n++] = (c < 0 ? uartMessage.substring(from) : uartMessage.substring(from, c)).toFloat();
+            if (c < 0) break;
+            from = c + 1;
+          }
+          if (n == 4 && v[0] > -40 && v[0] < 85) {
+            liveT = v[0]; liveH = v[1]; liveP = v[2]; liveG = v[3];
+            bool first = !liveKnown();
+            liveAtMs = millis();
+            if (first || statsOpen) needRedraw = true;
+          }
         } else if (uartMessage.startsWith("BATT:")) {
           lastHeartbeatReceived = millis();
           float v = uartMessage.substring(5).toFloat();
@@ -824,7 +850,7 @@ int readOwner(String &owner)
 // header can show the temperature and the home page can warn when it runs warm.
 // UI thread only (filled from handleUART).
 #define FRIDGE_SAFE_MAX_C 4.4f            // 40 F, the USDA limit (same as the app)
-#define CLIM_KEEP 8
+#define CLIM_KEEP 48                       // 24 h of 30-minute windows
 ClimPt climPts[CLIM_KEEP];
 int    climN = 0;
 extern bool needRedraw;
@@ -896,6 +922,48 @@ void queueClimate(const String &csv)
     climateJson = String(buf);
     climateTs = ts;
   }
+  xSemaphoreGive(dataMutex);
+}
+
+// Last 24 h of windows, read from Firebase when the screen links (so the
+// graph isn't empty after a restart). Net task fills it, UI thread takes it.
+struct ClimLoad { uint32_t ts; float t, h; };
+ClimLoad climLoad[CLIM_KEEP];
+int climLoadN = 0;                     // guarded by dataMutex
+bool climLoadReady = false;
+
+void loadClimateHistory()
+{
+  static uint32_t lastLoad = 0;
+  if (lastLoad && millis() - lastLoad < 6UL * 3600UL * 1000UL) return;   // once, then every 6 h
+  if (!dbClientReady) { dbClient.setInsecure(); dbClientReady = true; }
+  String url = String(FB_DB_URL) + "/users/" + ownerUid +
+               "/climate/history.json?orderBy=%22%24key%22&limitToLast=48&auth=" + idToken;
+  if (!dbHttp.begin(dbClient, url)) return;
+  dbHttp.setReuse(true);
+  dbHttp.setTimeout(8000);
+  int code = dbHttp.GET();
+  String resp = code == 200 ? dbHttp.getString() : "";
+  dbHttp.end();
+  lastLoad = millis();
+  Serial.printf("[CLIMATE] history load -> %d\n", code);
+  if (code != 200) {
+    if (code == 401) idToken = "";
+    lastLoad = millis() - 6UL * 3600UL * 1000UL + 60000UL;   // try again in a minute
+    return;
+  }
+  JsonDocument d;
+  if (deserializeJson(d, resp) || !d.is<JsonObject>()) return;
+  xSemaphoreTake(dataMutex, portMAX_DELAY);
+  climLoadN = 0;
+  for (JsonPair kv : d.as<JsonObject>()) {
+    if (climLoadN >= CLIM_KEEP) break;
+    JsonObject w = kv.value().as<JsonObject>();
+    if (w.isNull() || !w["t"].is<float>()) continue;
+    climLoad[climLoadN++] = {(uint32_t)strtoul(kv.key().c_str(), nullptr, 10),
+                             w["t"].as<float>(), w["h"] | 0.0f};
+  }
+  climLoadReady = true;
   xSemaphoreGive(dataMutex);
 }
 
@@ -1369,6 +1437,7 @@ void netTask(void *)
     // --- climate window from the main terminal ---
     if (netState == NS_LINKED) climateFlush();
     if (netState == NS_LINKED) batteryFlush();
+    if (netState == NS_LINKED && idToken.length()) loadClimateHistory();
 
     // --- items ---
     if (netState == NS_LINKED && (lastPoll == 0 || millis() - lastPoll > POLL_MS)) {
@@ -1862,7 +1931,11 @@ int connectSaved()
 #define HIT_A_SCANPROD 26
 #define HIT_C_USE     27
 #define HIT_A_PMENU   28   // produce drop-down: open / close
-#define HIT_CHART     29   // Produce filter: list <-> chart
+#define HIT_CHART     29   // home: open the Stats page
+#define HIT_S_BACK    30
+#define HIT_S_TAB     31
+#define HIT_S_PREV    32
+#define HIT_S_NEXT    33
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -2854,9 +2927,340 @@ void drawProduceChart(LovyanGFX &g, int start)
   g.setTextDatum(textdatum_t::top_left);
 }
 
+// ================================================================= stats page
+// Two tabs: Fridge (System 2: temperature, humidity, pressure, gas, battery,
+// and 24 h graphs) and Food (fresh / use soon / expired for everything, plus
+// days left per item).
+
+String agoText(uint32_t ms)
+{
+  uint32_t s = ms / 1000;
+  if (s < 60) return String(s) + " s ago";
+  if (s < 3600) return String(s / 60) + " min ago";
+  return String(s / 3600) + " h ago";
+}
+
+void statsCard(LovyanGFX &g, int x, int y, int w, int h, const char *title)
+{
+  g.fillSmoothRoundRect(x, y, w, h, 16, C_CARD);
+  g.drawRoundRect(x, y, w, h, 16, C_BORDER_SFT);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextColor(C_INK_SOFT);
+  g.setTextDatum(textdatum_t::top_left);
+  g.drawString(title, x + 16, y + 12);
+}
+
+// A line graph of the 30-minute windows over the last 24 h.
+// which: 0 = temperature (F, with the 40 F line), 1 = humidity (%).
+void climateGraph(LovyanGFX &g, int x, int y, int w, int h, int which)
+{
+  statsCard(g, x, y, w, h, which == 0 ? "Temperature, last 24 h" : "Humidity, last 24 h");
+  int gx = x + 46, gy = y + 40, gw = w - 62, gh = h - 74;
+  time_t now = time(nullptr);
+  bool clock = now > 1700000000;
+  uint32_t t1 = clock ? (uint32_t)now : (climN ? climPts[climN - 1].ts : 0);
+  uint32_t t0 = t1 - 24UL * 3600UL;
+
+  float vals[CLIM_KEEP];
+  uint32_t tss[CLIM_KEEP];
+  int n = 0;
+  for (int i = 0; i < climN; i++) {
+    if (climPts[i].ts < t0) continue;
+    tss[n] = climPts[i].ts;
+    vals[n] = which == 0 ? climPts[i].t * 9.0f / 5.0f + 32.0f : climPts[i].h;
+    n++;
+  }
+  if (n < 2) {
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString("Collecting data...", x + w / 2, y + h / 2 - 8);
+    g.drawString("One point every 30 minutes", x + w / 2, y + h / 2 + 14);
+    g.setTextDatum(textdatum_t::top_left);
+    return;
+  }
+  float lo = vals[0], hi = vals[0];
+  for (int i = 1; i < n; i++) { lo = std::min(lo, vals[i]); hi = std::max(hi, vals[i]); }
+  if (which == 0) { lo = std::min(lo, 33.0f); hi = std::max(hi, 42.0f); }   // keep 40 F in view
+  else            { lo = std::max(0.0f, lo - 5); hi = std::min(100.0f, hi + 5); }
+  if (hi - lo < 4) { hi += 2; lo -= 2; }
+  auto px = [&](uint32_t ts) { return gx + (int)((int64_t)(ts - t0) * gw / (int64_t)(t1 - t0)); };
+  auto py = [&](float v) { return gy + gh - (int)((v - lo) * gh / (hi - lo)); };
+
+  // grid + labels
+  g.setFont(&fonts::FreeSans9pt7b);
+  g.setTextColor(C_MUTED);
+  g.setTextDatum(textdatum_t::middle_right);
+  for (int k = 0; k <= 2; k++) {
+    float v = lo + (hi - lo) * k / 2;
+    int yy = py(v);
+    g.drawFastHLine(gx, yy, gw, C_BORDER_SFT);
+    g.drawString(String((int)lroundf(v)).c_str(), gx - 6, yy);
+  }
+  g.setTextDatum(textdatum_t::top_center);
+  g.drawString("24 h ago", gx + 24, gy + gh + 6);
+  g.drawString("12 h", gx + gw / 2, gy + gh + 6);
+  g.drawString("now", gx + gw - 14, gy + gh + 6);
+  if (which == 0) {                                    // USDA 40 F limit, dashed
+    int yy = py(40.0f);
+    for (int xx = gx; xx < gx + gw; xx += 10) g.drawFastHLine(xx, yy, 5, C_DANGER);
+    g.setTextColor(C_DANGER);
+    g.setTextDatum(textdatum_t::bottom_right);
+    g.drawString("40 limit", gx + gw, yy - 2);
+  }
+
+  // line: a gap of more than 1 h between windows breaks it
+  uint32_t col = which == 0 ? C_GREEN_DARK : (uint32_t)0x2F6FDB;
+  for (int i = 1; i < n; i++) {
+    if (tss[i] - tss[i - 1] > 3600) continue;
+    int x0 = px(tss[i - 1]), y0 = py(vals[i - 1]), x1 = px(tss[i]), y1 = py(vals[i]);
+    g.drawLine(x0, y0, x1, y1, col);
+    g.drawLine(x0, y0 + 1, x1, y1 + 1, col);
+  }
+  g.fillSmoothCircle(px(tss[n - 1]), py(vals[n - 1]), 4,
+                     which == 0 && vals[n - 1] > 40.0f ? C_DANGER : col);
+  g.setTextDatum(textdatum_t::top_left);
+}
+
+void drawStatsFridge(LovyanGFX &g)
+{
+  // ---- now: temperature, humidity, pressure, gas ----
+  statsCard(g, 16, 70, 520, 124, "Inside the fridge now");
+  bool live = liveKnown();
+  const ClimPt *c = latestClimate();
+  if (live || c) {
+    float t = live ? liveT : c->t, hum = live ? liveH : c->h;
+    bool warm = t > FRIDGE_SAFE_MAX_C;
+    g.setFont(&fonts::FreeSansBold24pt7b);
+    int end = drawTempF(g, "", toF(t), "", 32, 128, warm ? C_DANGER : C_GREEN_DARK);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(C_INK);
+    g.setTextDatum(textdatum_t::middle_left);
+    int cx = std::max(end + 24, 170);
+    g.drawString((String((int)lroundf(hum)) + "% humidity").c_str(), cx, 110);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_INK_SOFT);
+    if (live) {
+      g.drawString((String(liveP, 0) + " hPa   gas " + String(liveG, 1) + " kOhm").c_str(), cx, 140);
+      g.setTextColor(C_MUTED);
+      g.drawString(("Live reading, " + agoText(millis() - liveAtMs)).c_str(), 32, 176);
+    } else {
+      g.setTextColor(C_MUTED);
+      g.drawString("30-minute average (waiting for a live reading)", 32, 176);
+    }
+    if (warm) {
+      g.setFont(&fonts::FreeSansBold9pt7b);
+      g.setTextColor(C_DANGER);
+      g.setTextDatum(textdatum_t::middle_right);
+      g.drawString("Above 40 F", 520, 176);
+    }
+  } else {
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(C_MUTED);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString("No reading from System 2 yet", 32, 124);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.drawString("Check System 2 is on and the main board is running.", 32, 156);
+  }
+
+  // ---- System 2 battery ----
+  statsCard(g, 548, 70, 236, 124, "System 2 battery");
+  if (battKnown()) {
+    int pct = battPercent(battVolts);
+    bool low = pct <= BATT_LOW_PCT;
+    uint32_t fg = low ? C_DANGER : C_GREEN_DARK;
+    int bx = 566, by = 104, bw = 70, bh = 36;
+    g.drawRoundRect(bx, by, bw, bh, 6, fg);
+    g.drawRoundRect(bx + 1, by + 1, bw - 2, bh - 2, 5, fg);
+    g.fillRect(bx + bw, by + 11, 5, 14, fg);
+    int fw = (bw - 8) * pct / 100;
+    if (fw > 0) g.fillRect(bx + 4, by + 4, fw, bh - 8, fg);
+    g.setFont(&fonts::FreeSansBold18pt7b);
+    g.setTextColor(fg);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString((String(pct) + "%").c_str(), 650, by + bh / 2);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(low ? C_DANGER : C_MUTED);
+    g.drawString(low ? "Low - charge it soon" : (String(battVolts, 2) + " V   " + agoText(millis() - battAtMs)).c_str(),
+                 566, 172);
+  } else {
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString("No report yet", 566, 124);
+    g.drawString("It sends every 45 s", 566, 150);
+  }
+  g.setTextDatum(textdatum_t::top_left);
+
+  // ---- graphs ----
+  climateGraph(g, 16, 206, 380, 264, 0);
+  climateGraph(g, 404, 206, 380, 264, 1);
+}
+
+void drawStatsFood(LovyanGFX &g)
+{
+  std::vector<int> all;
+  for (size_t i = 0; i < uiItems.size(); i++) {
+    if (uiItems[i].key == undoKey || isHidden(uiItems[i].key)) continue;
+    all.push_back(i);
+  }
+  int fresh = 0, soon = 0, gone = 0, none = 0;
+  int byType[3] = {0, 0, 0};                        // produce, packaged, leftovers
+  for (int i : all) {
+    const Item &it = uiItems[i];
+    if (!it.hasDays) none++;
+    else if (it.days <= 0) gone++;
+    else if (it.days <= EXPIRING_SOON_DAYS) soon++;
+    else fresh++;
+    if (it.type == "produce") byType[0]++;
+    else if (it.type == "leftovers") byType[2]++;
+    else byType[1]++;
+  }
+  int total = all.size();
+
+  // ---- split bar + counts ----
+  statsCard(g, 16, 70, 768, 96, "Everything in the fridge");
+  int bx = 32, by = 98, bw = 736, bh = 22;
+  g.fillSmoothRoundRect(bx, by, bw, bh, 11, C_BORDER_SFT);
+  if (total) {
+    int counts[4] = {fresh, soon, gone, none};
+    uint32_t cols[4] = {C_GREEN, (uint32_t)0xF59E0B, C_DANGER, C_MUTED_LT};
+    int x = bx;
+    for (int k = 0; k < 4; k++) {
+      if (!counts[k]) continue;
+      int w = (k == 3 || x + bw * counts[k] / total > bx + bw) ? bx + bw - x : bw * counts[k] / total;
+      bool last = true;
+      for (int j = k + 1; j < 4; j++) if (counts[j]) last = false;
+      if (last) w = bx + bw - x;
+      g.fillRect(x, by, w, bh, cols[k]);
+      x += w;
+    }
+  }
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextDatum(textdatum_t::middle_left);
+  struct { const char *l; int n; uint32_t c; } leg[4] = {
+    {"Fresh", fresh, C_GREEN_DARK}, {"Use soon", soon, C_WARN}, {"Expired", gone, C_DANGER}, {"No date", none, C_MUTED}};
+  int lx = 32;
+  for (int k = 0; k < 4; k++) {
+    g.fillRect(lx, 141, 10, 10, leg[k].c);
+    g.setTextColor(leg[k].c);
+    String t = String(leg[k].l) + " " + leg[k].n;
+    g.drawString(t.c_str(), lx + 16, 146);
+    lx += g.textWidth(t.c_str()) + 40;
+  }
+  g.setTextColor(C_INK_SOFT);
+  g.setTextDatum(textdatum_t::middle_right);
+  g.drawString((String("Produce ") + byType[0] + "   Packaged " + byType[1] + "   Leftovers " + byType[2]).c_str(),
+               768, 146);
+
+  // ---- days left per item, soonest first ----
+  const int top = 176, rows = 8, x0 = 210, barW = 470, maxDays = 14;
+  statsCard(g, 16, top, 768, 252, "Days left (soonest first) - tap an item");
+  int pages = std::max(1, (total + rows - 1) / rows);
+  if (statsPage >= pages) statsPage = pages - 1;
+  for (int d = 0; d <= maxDays; d += 7) {
+    int x = x0 + barW * d / maxDays;
+    g.drawFastVLine(x, top + 38, rows * 24, C_BORDER_SFT);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.setTextDatum(textdatum_t::top_center);
+    g.drawString(d == 0 ? "0" : d == 7 ? "1 wk" : "2 wk+", x, top + 38 + rows * 24 + 2);
+  }
+  for (int r = 0; r < rows && statsPage * rows + r < total; r++) {
+    int idx = all[statsPage * rows + r];
+    const Item &it = uiItems[idx];
+    int y = top + 38 + r * 24;
+    uint32_t fg, bg;
+    statusColors(it, fg, bg);
+    g.setFont(&fonts::FreeSansBold9pt7b);
+    g.setTextColor(C_INK);
+    g.setTextDatum(textdatum_t::middle_left);
+    g.drawString(ellipsize(g, it.name, 165).c_str(), 32, y + 11);
+    g.fillSmoothRoundRect(x0, y + 5, barW, 12, 6, C_BORDER_SFT);
+    String label;
+    if (!it.hasDays) label = "No date";
+    else if (it.days < 0) label = "Expired";
+    else if (it.days == 0) label = "Today";
+    else label = String(it.days) + (it.days == 1 ? " day" : " days");
+    if (it.hasDays) {
+      int dd = it.days < 0 ? 0 : (it.days > maxDays ? maxDays : it.days);
+      int w = std::max(12, barW * dd / maxDays);
+      g.fillSmoothRoundRect(x0, y + 5, w, 12, 6, fg);
+    }
+    g.setTextColor(fg);
+    g.drawString(label.c_str(), x0 + barW + 12, y + 11);
+    addHit(16, y, 768, 24, HIT_CARD, idx);
+  }
+  if (!total) {
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(C_MUTED);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString("Your fridge is empty", 400, top + 130);
+  }
+
+  // ---- pages ----
+  if (pages > 1) {
+    int fy = 450;
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.setTextColor(statsPage > 0 ? C_INK : C_MUTED_LT);
+    g.drawString("<", 280, fy);
+    g.setTextColor(statsPage < pages - 1 ? C_INK : C_MUTED_LT);
+    g.drawString(">", 520, fy);
+    g.setFont(&fonts::FreeSans12pt7b);
+    g.setTextColor(C_INK_SOFT);
+    g.drawString((String("Page ") + (statsPage + 1) + " of " + pages).c_str(), 400, fy);
+    addHit(230, fy - 26, 100, 52, HIT_S_PREV, 0);
+    if (statsPage < pages - 1) addHit(470, fy - 26, 100, 52, HIT_S_NEXT, 0);
+  }
+  g.setTextDatum(textdatum_t::top_left);
+}
+
+void drawStats()
+{
+  LovyanGFX &g = canvas;
+  g.fillScreen(C_BG);
+  addHit(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, HIT_SWALLOW, 0);
+
+  // header: title, Fridge / Food tabs, Back
+  g.setFont(&fonts::FreeSansBold18pt7b);
+  g.setTextColor(C_INK);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Stats", 24, 34);
+  const char *tabs[2] = {"Fridge", "Food"};
+  g.fillSmoothRoundRect(300, 10, 248, 48, 14, C_FIELD);
+  for (int t = 0; t < 2; t++) {
+    int tx = 304 + t * 122;
+    bool sel = t == statsTab;
+    if (sel) g.fillSmoothRoundRect(tx, 14, 118, 40, 11, C_CARD);
+    g.setFont(&fonts::FreeSansBold12pt7b);
+    g.setTextColor(sel ? C_GREEN_DARK : C_MUTED);
+    g.setTextDatum(textdatum_t::middle_center);
+    g.drawString(tabs[t], tx + 59, 35);
+    addHit(tx, 4, 118, 60, HIT_S_TAB, t);
+  }
+  g.fillSmoothRoundRect(656, 12, 128, 44, 22, C_GREEN);
+  g.setFont(&fonts::FreeSansBold12pt7b);
+  g.setTextColor((uint32_t)0xFFFFFF);
+  g.drawString("Back", 720, 35);
+  addHit(640, 0, 160, 66, HIT_S_BACK, 0);
+  g.setTextDatum(textdatum_t::top_left);
+
+  if (statsTab == 0) drawStatsFridge(g);
+  else drawStatsFood(g);
+
+  lcd.startWrite();
+  canvas.pushSprite(0, 0);
+  lcd.endWrite();
+}
+
 void drawHome()
 {
   nHits = 0;
+  if (statsOpen && detailIdx < 0 && !addOpen) {
+    drawStats();
+    return;
+  }
   rebuildVisible();
   bool chart = chartMode && filterIdx == 1;
   int per = chart ? CHART_ROWS : PER_PAGE;
@@ -2919,16 +3323,18 @@ void drawHome()
     addHit(cx, 122, w, 50, HIT_CHIP, f);
     cx += w + 10;
   }
-  if (filterIdx == 1) {                // Produce: switch between cards and the chart
-    const char *label = chart ? "List" : "Chart";
-    g.fillSmoothRoundRect(664, 128, 120, 38, 19, chart ? C_GREEN_SOFT : C_CARD);
-    g.drawRoundRect(664, 128, 120, 38, 19, chart ? C_GREEN : C_BORDER);
-    g.setFont(&fonts::FreeSansBold9pt7b);
-    g.setTextColor(C_GREEN_DARK);
-    g.setTextDatum(textdatum_t::middle_center);
-    g.drawString(label, 724, 147);
-    addHit(656, 122, 136, 50, HIT_CHART, 0);
-  }
+  // Stats: graphs for the food, the fridge climate and System 2's battery
+  g.fillSmoothRoundRect(664, 128, 120, 38, 19, C_GREEN_SOFT);
+  g.drawRoundRect(664, 128, 120, 38, 19, C_GREEN);
+  g.fillRect(686, 150, 5, 8, C_GREEN_DARK);              // little bar-chart icon
+  g.fillRect(693, 143, 5, 15, C_GREEN_DARK);
+  g.fillRect(700, 139, 5, 19, C_GREEN_DARK);
+  g.setFont(&fonts::FreeSansBold9pt7b);
+  g.setTextColor(C_GREEN_DARK);
+  g.setTextDatum(textdatum_t::middle_left);
+  g.drawString("Stats", 714, 147);
+  g.setTextDatum(textdatum_t::top_left);
+  addHit(656, 122, 136, 50, HIT_CHART, 0);
   g.setTextDatum(textdatum_t::top_left);
 
   // --- items ---
@@ -3247,8 +3653,24 @@ void handleTap(int x, int y)
       needRedraw = true;
       break;
     case HIT_CHART:
-      chartMode = !chartMode;
-      page = 0;
+      statsOpen = true;
+      statsPage = 0;
+      needRedraw = true;
+      break;
+    case HIT_S_BACK:
+      statsOpen = false;
+      needRedraw = true;
+      break;
+    case HIT_S_TAB:
+      statsTab = h->idx;
+      statsPage = 0;
+      needRedraw = true;
+      break;
+    case HIT_S_PREV:
+      if (statsPage > 0) { statsPage--; needRedraw = true; }
+      break;
+    case HIT_S_NEXT:
+      statsPage++;
       needRedraw = true;
       break;
     case HIT_PREV:
@@ -3652,6 +4074,18 @@ void loop()
     if (img) { clearAddImg(); addImg = img; addImgLen = imgLen; }
     if (err.length()) { toast = err; toastUntil = millis() + 6000; }
     needRedraw = true;
+  }
+
+  // ---- climate history read from Firebase ----
+  if (climLoadReady) {
+    xSemaphoreTake(dataMutex, portMAX_DELAY);
+    ClimLoad got[CLIM_KEEP];
+    int n = climLoadN;
+    for (int i = 0; i < n; i++) got[i] = climLoad[i];
+    climLoadReady = false;
+    xSemaphoreGive(dataMutex);
+    for (int i = 0; i < n; i++)
+      if (got[i].ts > 1700000000UL) rememberClimate(got[i].ts, got[i].t, got[i].h);
   }
 
   // ---- hide the toast when it runs out ----

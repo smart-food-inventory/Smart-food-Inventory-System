@@ -677,6 +677,12 @@ void uploadBMEData() {
   Serial.print(data.sensorUptimeSeconds);
   Serial.println(" sec");
 
+  // Live values for the fridge screen's Stats page (C, %, hPa, kOhm).
+  PanelSerial.println("LIVE:" + String(data.temperature, 2) + "," +
+                      String(data.humidity, 1) + "," +
+                      String(data.pressure, 1) + "," +
+                      String(data.gasResistance, 1));
+
   if (system2Battery >= 0) {
     Serial.print("Battery:     ");
     Serial.print(system2Battery, 2);
@@ -814,13 +820,21 @@ int scannerReply(unsigned long ms) {
 }
 
 void scannerSetup() {
-  delay(300);
-  while (ScannerSerial.available()) ScannerSerial.read();
+  // The scanner can take a moment to boot, so ask up to 3 times.
   const uint8_t readMode[] = {0x7E, 0x00, 0x07, 0x01, 0x00, 0x00, 0x01, 0xAB, 0xCD};
-  ScannerSerial.write(readMode, sizeof(readMode));
-  int v = scannerReply(500);
+  int v = -1;
+  for (int attempt = 0; attempt < 3 && v < 0; attempt++) {
+    delay(attempt ? 1000 : 300);
+    while (ScannerSerial.available()) ScannerSerial.read();
+    ScannerSerial.write(readMode, sizeof(readMode));
+    v = scannerReply(500);
+  }
   if (v < 0) {
+    // Barcodes still arrive (scanner TX -> pin RX), but our commands get no
+    // answer: usually the wire from this board's TX pin to the scanner's RX
+    // is missing or loose. The scanner keeps its own always-on mode.
     Serial.println("[SCANNER] no answer to commands - left in its own mode");
+    Serial.printf("[SCANNER] check the wire from ESP32 pin %d (TX) to the scanner's RX\n", TX_PIN);
     return;
   }
   uint8_t want = (uint8_t)((v & 0xFC) | 0x01);   // bits 1-0 = 01: command trigger
