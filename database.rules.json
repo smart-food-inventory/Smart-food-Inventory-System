@@ -9,6 +9,9 @@
             "$ts": {
               ".validate": "newData.hasChildren(['ts','t','h']) && $ts.matches(/^[0-9]{10}$/)"
             }
+          },
+          "battery": {
+            ".validate": "newData.hasChildren(['v','pct','ts']) && newData.child('pct').isNumber() && newData.child('pct').val() >= 0 && newData.child('pct').val() <= 100"
           }
         },
         "members": {

@@ -13,6 +13,7 @@ import '../widgets/freshtrack_chrome.dart';
 import '../widgets/fridge_conditions.dart';
 import '../widgets/fridge_summary.dart';
 import '../widgets/fullness_picker.dart';
+import '../widgets/produce_chart.dart';
 import '../widgets/item_parts.dart';
 import '../widgets/usda_hint.dart';
 import 'add_item_screen.dart';
@@ -210,6 +211,10 @@ class _FridgeViewState extends State<FridgeView> {
             ),
           )
         else ...[
+          if (_filter == InventoryFilter.produce) ...[
+            ProduceChartCard(items: visible, now: now),
+            const SizedBox(height: 14),
+          ],
           if (attention.isNotEmpty) ...[
             const _SectionHeader(
               icon: Icons.warning_amber_rounded,

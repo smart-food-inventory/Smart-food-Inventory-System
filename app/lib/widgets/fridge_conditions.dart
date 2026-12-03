@@ -9,6 +9,7 @@ import '../theme/freshtrack.dart';
 import '../utils/climate.dart';
 import '../utils/food_keeper.dart';
 import '../utils/inventory.dart';
+import '../utils/sensor_battery.dart';
 
 /// Loads the bundled USDA FoodKeeper table once per app run.
 Future<FoodKeeper> loadFoodKeeper() => _foodKeeper ??= rootBundle
@@ -27,6 +28,7 @@ class FridgeConditionsCard extends StatefulWidget {
     super.key,
     required this.items,
     this.windows,
+    this.battery,
     this.foodKeeper,
     this.now,
     this.onTap,
@@ -37,6 +39,9 @@ class FridgeConditionsCard extends StatefulWidget {
   /// For tests; defaults to the last day or so of the household's
   /// `climate/history`.
   final Stream<List<ClimateWindow>>? windows;
+
+  /// For tests; defaults to the household's `climate/battery`.
+  final Stream<SensorBattery?>? battery;
   final FoodKeeper? foodKeeper;
   final DateTime? now;
 
@@ -49,7 +54,9 @@ class FridgeConditionsCard extends StatefulWidget {
 
 class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
   StreamSubscription<List<ClimateWindow>>? _sub;
+  StreamSubscription<SensorBattery?>? _batterySub;
   List<ClimateWindow> _windows = const [];
+  SensorBattery? _battery;
   FoodKeeper? _keeper;
 
   @override
@@ -74,10 +81,23 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
       (w) => setState(() => _windows = w),
       onError: (Object _) {},
     );
+    Stream<SensorBattery?>? battery = widget.battery;
+    if (battery == null && widget.windows == null) {
+      try {
+        battery = sensorBattery();
+      } catch (_) {
+        battery = null; // No Firebase (widget tests of other screens).
+      }
+    }
+    _batterySub = battery?.listen(
+      (b) => setState(() => _battery = b),
+      onError: (Object _) {},
+    );
   }
 
   @override
   void dispose() {
+    _batterySub?.cancel();
     _sub?.cancel();
     super.dispose();
   }
@@ -155,10 +175,14 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
     };
 
     final shown = atRisk.take(5).toList();
+    final battery = _battery;
+    final showBattery = battery != null && !battery.isStale(now);
     return Semantics(
       container: true,
       button: true,
-      label: '$title. $body ${shown.map((i) => i.name).join(', ')}',
+      label:
+          '$title. $body ${shown.map((i) => i.name).join(', ')}'
+          '${showBattery ? ' Sensor battery ${battery.percent} percent.' : ''}',
       hint: 'Shows temperature and humidity graphs',
       excludeSemantics: true,
       child: Material(
@@ -208,6 +232,11 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
                       ),
                     ),
                   ),
+                if (showBattery)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: _BatteryLine(battery: battery),
+                  ),
                 if (atRisk.length > shown.length)
                   Padding(
                     padding: const EdgeInsets.only(top: 4),
@@ -221,6 +250,42 @@ class _FridgeConditionsCardState extends State<FridgeConditionsCard> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// "Sensor battery 87%" with a small battery bar; red when low.
+class _BatteryLine extends StatelessWidget {
+  const _BatteryLine({required this.battery});
+
+  final SensorBattery battery;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = battery.isLow ? Ft.danger : Ft.greenDark;
+    final icon = battery.percent >= 90
+        ? Icons.battery_full
+        : battery.percent >= 50
+        ? Icons.battery_5_bar
+        : battery.percent > SensorBattery.lowPercent
+        ? Icons.battery_3_bar
+        : Icons.battery_alert;
+    return Row(
+      key: const Key('sensor_battery'),
+      children: [
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 6),
+        Text(
+          battery.isLow
+              ? 'Sensor battery ${battery.percent}% - charge it soon'
+              : 'Sensor battery ${battery.percent}%',
+          style: TextStyle(
+            color: color,
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ],
     );
   }
 }

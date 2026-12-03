@@ -173,6 +173,20 @@ typedef struct {
 SensorData receivedSensorData;
 volatile bool newSensorData = false;
 
+// Newer System 2 node (deep sleep + battery, System2_node.ino): 28 bytes,
+// with a marker so other ESP-NOW traffic is not mistaken for it.
+typedef struct {
+  uint32_t packetNumber;
+  uint32_t marker;
+  float temperature;
+  float humidity;
+  float pressure;
+  float gasResistance;   // ohms (the old node sent kOhms)
+  float batteryVoltage;
+} SensorPacketV2;
+#define SENSOR_MARKER 0x12345678
+volatile float system2Battery = -1;   // last battery voltage, -1 = unknown
+
 // ======================================================
 // FIREBASE BME HISTORY STRUCTURES
 // ======================================================
@@ -566,8 +580,30 @@ void OnDataRecv(
   Serial.print("Packet length: ");
   Serial.println(len);
 
+  if (len == sizeof(SensorPacketV2)) {
+    SensorPacketV2 p;
+    memcpy(&p, incomingData, sizeof(p));
+    if (p.marker != SENSOR_MARKER) {
+      Serial.println("ERROR: 28-byte packet without the System 2 marker.");
+      Serial.println("########################################");
+      return;
+    }
+    // Same fields the rest of the code already uses.
+    receivedSensorData.temperature = p.temperature;
+    receivedSensorData.humidity = p.humidity;
+    receivedSensorData.pressure = p.pressure;
+    receivedSensorData.gasResistance = p.gasResistance / 1000.0f;   // ohms -> kOhms
+    receivedSensorData.packetNumber = p.packetNumber;
+    receivedSensorData.sensorUptimeSeconds = 0;   // the sleeping node restarts each time
+    system2Battery = p.batteryVoltage;
+    newSensorData = true;
+    Serial.printf("SYSTEM 2 PACKET ACCEPTED (battery %.2f V).\n", p.batteryVoltage);
+    Serial.println("########################################");
+    return;
+  }
+
   Serial.print("Expected length: ");
-  Serial.println(sizeof(SensorData));
+  Serial.printf("%u or %u\n", (unsigned)sizeof(SensorData), (unsigned)sizeof(SensorPacketV2));
 
   if (len != sizeof(SensorData)) {
     Serial.println("ERROR: Packet size mismatch.");
@@ -640,6 +676,14 @@ void uploadBMEData() {
   Serial.print("Sensor uptime: ");
   Serial.print(data.sensorUptimeSeconds);
   Serial.println(" sec");
+
+  if (system2Battery >= 0) {
+    Serial.print("Battery:     ");
+    Serial.print(system2Battery, 2);
+    Serial.println(" V");
+    // The fridge screen shows it as a percentage and saves it for the app.
+    PanelSerial.println("BATT:" + String(system2Battery, 2));
+  }
 
   Serial.println("========================================");
 

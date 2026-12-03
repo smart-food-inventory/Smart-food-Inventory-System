@@ -130,7 +130,9 @@ void main() {
     expect(find.text('Produce (1)'), findsOneWidget);
     await tester.tap(find.byKey(const Key('filter_produce')));
     await tester.pump();
-    expect(find.text('Spinach'), findsOneWidget);
+    // Its card, plus its bar in the produce chart.
+    expect(find.text('Spinach'), findsNWidgets(2));
+    expect(find.byKey(const Key('produce_chart')), findsOneWidget);
     expect(find.text('Cheese'), findsNothing);
   });
 

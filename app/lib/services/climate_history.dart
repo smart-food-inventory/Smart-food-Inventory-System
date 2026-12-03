@@ -1,6 +1,7 @@
 import 'package:firebase_database/firebase_database.dart';
 
 import '../utils/climate.dart';
+import '../utils/sensor_battery.dart';
 import 'user_db.dart';
 
 /// The last [limit] 30-minute climate windows for the signed-in household,
@@ -23,4 +24,15 @@ Stream<List<ClimateWindow>> climateHistory(int limit) {
     read(userPath(id, 'climate/history')),
     () => read('bme/history'),
   );
+}
+
+/// System 2's battery for the signed-in household, from
+/// `users/<householdId>/climate/battery`. Null until it has reported.
+Stream<SensorBattery?> sensorBattery() {
+  final id = currentHouseholdId;
+  if (id == null) return Stream.value(null);
+  return FirebaseDatabase.instance
+      .ref(userPath(id, 'climate/battery'))
+      .onValue
+      .map((e) => SensorBattery.fromValue(e.snapshot.value));
 }
