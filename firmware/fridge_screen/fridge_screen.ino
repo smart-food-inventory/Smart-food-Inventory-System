@@ -1811,6 +1811,7 @@ int connectSaved()
 #define HIT_C_SUBMIT  25
 #define HIT_A_SCANPROD 26
 #define HIT_C_USE     27
+#define HIT_A_PMENU   28   // produce drop-down: open / close
 
 #define MAX_HITS 64
 Hit hits[MAX_HITS];
@@ -1856,15 +1857,20 @@ uint32_t undoDeadline = 0;
 const char *FILTER_LABELS[4] = {"All", "Produce", "Packaged", "Leftovers"};
 
 // ---- "Add to fridge" sheet (app: AddItemScreen) ----
-// The same produce shortcuts as app/lib/screens/add_item_screen.dart
-const char *PRODUCE[12] = {"Apples", "Bananas", "Oranges", "Lettuce", "Tomatoes", "Spinach",
-                           "Avocados", "Carrots", "Strawberries", "Broccoli", "Onions", "Grapes"};
+// Produce drop-down. The first 12 are the app's shortcuts
+// (app/lib/screens/add_item_screen.dart); the rest are common extras.
+const int   PRODUCE_N = 19;
+const char *PRODUCE[PRODUCE_N] = {"Apples", "Bananas", "Oranges", "Lettuce", "Tomatoes", "Spinach",
+                                  "Avocados", "Carrots", "Strawberries", "Broccoli", "Onions", "Grapes",
+                                  "Potatoes", "Cucumbers", "Peppers", "Lemons", "Blueberries",
+                                  "Celery", "Mushrooms"};
 const char *ADD_TYPES[3]  = {"barcode", "produce", "leftovers"};
 const char *ADD_TABS[3]   = {"Packaged", "Produce", "Leftovers"};
 const int   QUICK_DAYS[5] = {3, 7, 14, 30, -1};          // -1 = no date (set it later in the app)
 const char *QUICK_LABELS[5] = {"3 days", "1 week", "2 weeks", "1 month", "No date"};
 
 bool   addOpen = false;
+bool   addProdMenu = false;      // produce drop-down list is open
 int    addType = 0;              // index into ADD_TYPES
 String addName = "";
 String addBarcode = "";
@@ -1995,6 +2001,7 @@ uint32_t toastUntil = 0;
 void openAdd(int type)
 {
   addOpen = true;
+  addProdMenu = false;
   addType = type;
   addName = "";
   addBarcode = "";
@@ -2508,6 +2515,28 @@ void drawCamPopup(LovyanGFX &g)
   }
 }
 
+// Produce drop-down list, opened from the box under "Add to fridge".
+// 4 x 5 big buttons over the rest of the page; the last one types a name.
+void drawProduceMenu(LovyanGFX &g)
+{
+  const int px = 24, py = 172, pw = 752, ph = 304;
+  addHit(0, py - 4, SCREEN_WIDTH, SCREEN_HEIGHT - py + 4, HIT_SWALLOW, 0);   // nothing under it
+  g.fillSmoothRoundRect(px + 2, py + 3, pw, ph, 16, C_BORDER);               // shadow
+  g.fillSmoothRoundRect(px, py, pw, ph, 16, C_CARD);
+  g.drawRoundRect(px, py, pw, ph, 16, C_BORDER);
+  const int cw = 178, ch = 52, gap = 8;
+  for (int i = 0; i < 20; i++) {
+    int x = px + 8 + (i % 4) * (cw + gap), y = py + 8 + (i / 4) * (ch + 7);
+    if (i < PRODUCE_N) {
+      chip(g, x, y, cw, ch, PRODUCE[i], addName == PRODUCE[i], &fonts::FreeSansBold12pt7b);
+      addHit(x, y, cw, ch, HIT_A_PROD, i);
+    } else {
+      chip(g, x, y, cw, ch, "Other... type it", false, &fonts::FreeSansBold9pt7b);
+      addHit(x, y, cw, ch, HIT_A_NAME, 0);
+    }
+  }
+}
+
 // Add-to-fridge page: uses the whole screen so every button is big enough.
 void drawAddSheet(LovyanGFX &g)
 {
@@ -2577,28 +2606,33 @@ void drawAddSheet(LovyanGFX &g)
     }
     g.setTextDatum(textdatum_t::top_left);
   } else if (addType == 1) {                                   // Produce
-    for (int i = 0; i < 12; i++) {
-      int col = i % 6, row = i / 6;
-      int w = 120, x = 24 + col * (w + 6), y = ny + row * 38;
-      chip(g, x, y, w, 32, PRODUCE[i], addName == PRODUCE[i]);
-      addHit(x, y - 3, w, 38, HIT_A_PROD, i);
-    }
-    bool custom = addName.length();
-    for (int i = 0; i < 12; i++) if (addName == PRODUCE[i]) custom = false;
-    g.fillSmoothRoundRect(24, ny + 78, 560, 26, 13, custom ? C_GREEN_SOFT : C_FIELD);
-    g.setFont(&fonts::FreeSans9pt7b);
-    g.setTextColor(custom ? C_GREEN_DARK : C_MUTED);
+    // Drop-down (left) and a big Scan produce button (right), both 100 px tall.
+    g.fillSmoothRoundRect(24, ny, 464, 100, 16, addProdMenu ? C_GREEN_SOFT : C_FIELD);
+    if (addProdMenu) g.drawRoundRect(24, ny, 464, 100, 16, C_GREEN);
     g.setTextDatum(textdatum_t::middle_left);
-    g.drawString(ellipsize(g, custom ? "Item: " + addName + "   (tap to edit)" : String("Something else? Tap here to type it"), 530).c_str(), 40, ny + 91);
-    addHit(24, ny + 72, 560, 38, HIT_A_NAME, 0);
-    // Scan produce: photo -> AI check (name, how ripe, how long it keeps)
-    g.fillSmoothRoundRect(592, ny + 76, 184, 30, 15, C_GREEN);
-    g.setFont(&fonts::FreeSansBold9pt7b);
-    g.setTextColor((uint32_t)0xFFFFFF);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_MUTED);
+    g.drawString("Produce", 48, ny + 26);
+    g.setFont(addName.length() ? &fonts::FreeSansBold18pt7b : &fonts::FreeSansBold12pt7b);
+    g.setTextColor(addName.length() ? C_INK : C_INK_SOFT);
+    g.drawString(ellipsize(g, addName.length() ? addName : String("Tap to choose"), 360).c_str(), 48, ny + 62);
+    // chevron: down when closed, up when open
+    int cx = 448, cy = ny + 50;
+    if (addProdMenu) g.fillTriangle(cx - 12, cy + 6, cx + 12, cy + 6, cx, cy - 8, C_GREEN_DARK);
+    else             g.fillTriangle(cx - 12, cy - 6, cx + 12, cy - 6, cx, cy + 8, C_INK_SOFT);
+    addHit(24, ny, 464, 100, HIT_A_PMENU, 0);
+
+    // Scan produce: photo -> check (name, how ripe, how long it keeps)
+    g.fillSmoothRoundRect(500, ny, 276, 100, 16, C_GREEN);
     g.setTextDatum(textdatum_t::middle_center);
-    g.drawString("Scan produce", 684, ny + 91);
+    g.setFont(&fonts::FreeSansBold18pt7b);
+    g.setTextColor((uint32_t)0xFFFFFF);
+    g.drawString("Scan produce", 638, ny + 40);
+    g.setFont(&fonts::FreeSans9pt7b);
+    g.setTextColor(C_GREEN_SOFT);
+    g.drawString("Photo: name + ripeness", 638, ny + 74);
     g.setTextDatum(textdatum_t::top_left);
-    addHit(588, ny + 68, 192, 46, HIT_A_SCANPROD, 0);
+    addHit(496, ny - 4, 284, 108, HIT_A_SCANPROD, 0);
   } else {                                                     // Leftovers
     g.fillSmoothRoundRect(24, ny, 752, 100, 16, C_FIELD);
     g.setTextDatum(textdatum_t::middle_left);
@@ -2681,6 +2715,7 @@ void drawAddSheet(LovyanGFX &g)
   addHit(20, 412, 228, 68, HIT_A_CANCEL, 0);
   addHit(252, 412, 528, 68, HIT_A_SAVE, 0);
 
+  if (addType == 1 && addProdMenu && !camOpen) drawProduceMenu(g);
   if (camOpen) drawCamPopup(g);
 }
 
@@ -3110,6 +3145,7 @@ void handleTap(int x, int y)
       needRedraw = true;
       break;
     case HIT_A_TYPE:
+      addProdMenu = false;
       if (h->idx != addType) {
         addType = h->idx;
         addName = "";
@@ -3122,10 +3158,16 @@ void handleTap(int x, int y)
       break;
     case HIT_A_PROD:
       addName = PRODUCE[h->idx];
+      addProdMenu = false;
       addMsg = "";
       needRedraw = true;
       break;
+    case HIT_A_PMENU:
+      addProdMenu = !addProdMenu;
+      needRedraw = true;
+      break;
     case HIT_A_NAME: {
+      addProdMenu = false;
       String name = addName;
       if (textInput("Item name", name, false, 0)) { name.trim(); addName = name; addMsg = ""; }
       needRedraw = true;
@@ -3161,6 +3203,7 @@ void handleTap(int x, int y)
       break;
     case HIT_A_SCANPROD:
       if (!addReadingDate && !addCheckingProduce) {
+        addProdMenu = false;
         closeCamView();
         camPurpose = 1;
         camOpen = true;
