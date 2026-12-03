@@ -87,6 +87,11 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
   bool _saved = false;
   String _fullness = kFullnessOptions.first;
 
+  /// Where it will go and whether it's whole or cut. Null until the user
+  /// changes the server's pick.
+  StorageSpot? _spot;
+  ProduceCut? _cut;
+
   /// Shown when the server takes a while (it may be waking up).
   bool _slow = false;
   Timer? _slowTimer;
@@ -198,6 +203,8 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
       _result = result;
       _saved = false;
       _fullness = kFullnessOptions.first;
+      _spot = null;
+      _cut = null;
       _stage = _Stage.result;
     });
   }
@@ -220,7 +227,11 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
     final item = newItemMap(
       name: result.name,
       fullness: _fullness,
-      expiration: result.useBy(_today),
+      expiration: result.useByFor(
+        _today,
+        _spot ?? result.defaultSpot,
+        _cut ?? result.state,
+      ),
       type: AddMode.produce.type,
     );
     setState(() => _saving = true);
@@ -343,6 +354,10 @@ class _ProduceScanScreenState extends State<ProduceScanScreen> {
           saved: _saved,
           fullness: _fullness,
           onFullnessChanged: (v) => setState(() => _fullness = v),
+          spot: _spot,
+          cut: _cut,
+          onSpotChanged: (v) => setState(() => _spot = v),
+          onCutChanged: (v) => setState(() => _cut = v),
           onAdd: _add,
           onRetake: _retake,
         );

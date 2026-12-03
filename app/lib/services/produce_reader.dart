@@ -16,8 +16,8 @@ Uri get kProduceEndpoint => _kProduceUrl.isNotEmpty
     : Uri.parse(kOcrEndpoint).resolve('/produce');
 
 /// Longest side, in pixels, of the photo the app uploads. The server sends
-/// the model a 512 px photo (detail "low"), so anything bigger only costs
-/// upload time on a phone connection.
+/// the model a 512 px photo, so anything bigger only costs upload time on a
+/// phone connection.
 const kProducePhotoMaxSide = 512.0;
 
 /// What the photo shows about the food. A photo can show browning or mold,
@@ -64,6 +64,25 @@ enum StorageSpot {
   }
 }
 
+/// Whole, or sliced / peeled / cut open. Cut produce keeps a lot less long.
+enum ProduceCut {
+  whole('Whole'),
+  cut('Cut');
+
+  const ProduceCut(this.label);
+  final String label;
+
+  static ProduceCut parse(Object? value) =>
+      (value ?? '').toString().trim().toLowerCase() == 'cut' ? cut : whole;
+}
+
+/// The three places the scanner gives days for. Pantry counts as counter.
+const kProduceSpots = [
+  StorageSpot.counter,
+  StorageSpot.fridge,
+  StorageSpot.freezer,
+];
+
 /// What the server could tell from one photo of fruit or vegetables.
 class ProduceResult {
   const ProduceResult({
@@ -79,6 +98,10 @@ class ProduceResult {
     this.fridgeDays,
     this.freezerDays,
     this.useWithinDays,
+    this.state = ProduceCut.whole,
+    this.useWithin = const {},
+    this.usdaSpots = const {},
+    this.ripenFirst = false,
     this.source = 'vision',
     this.model = '',
     this.cached = false,
@@ -102,12 +125,58 @@ class ProduceResult {
   /// The server's best guess for this item, given how it looks today.
   final int? useWithinDays;
 
+  /// Whether the photo showed it whole or cut.
+  final ProduceCut state;
+
+  /// Days to use it in for whole and cut, in each place, already adjusted
+  /// for how it looks. Empty from an older server.
+  final Map<ProduceCut, Map<StorageSpot, int?>> useWithin;
+
+  /// Places whose days come from USDA FoodKeeper rather than the model.
+  final Set<StorageSpot> usdaSpots;
+
+  /// USDA says to ripen it on the counter first; fridge times start at ripe.
+  final bool ripenFirst;
+
   /// "usda+vision" when the USDA FoodKeeper had a match, else "vision".
   final String source;
   final String model;
   final bool cached;
 
   bool get fromUsda => source == 'usda+vision';
+
+  /// True when the server sent days for whole / cut and each place, so the
+  /// app can offer the switches.
+  bool get hasPlan => useWithin.isNotEmpty;
+
+  /// Where it should go by default: the server's pick, pantry as counter.
+  StorageSpot get defaultSpot => switch (where) {
+    StorageSpot.pantry || StorageSpot.counter => StorageSpot.counter,
+    StorageSpot.freezer => StorageSpot.freezer,
+    _ => StorageSpot.fridge,
+  };
+
+  /// Days to use it in when kept at [spot], whole or [cut]. Falls back to
+  /// [bestDays] when the server didn't send the full plan.
+  int? daysFor(StorageSpot spot, ProduceCut cut) {
+    if (!hasPlan) return bestDays;
+    final place = spot == StorageSpot.pantry ? StorageSpot.counter : spot;
+    return useWithin[cut]?[place];
+  }
+
+  /// Whether the days for [spot] come from USDA.
+  bool usdaFor(StorageSpot spot) => hasPlan
+      ? usdaSpots.contains(
+          spot == StorageSpot.pantry ? StorageSpot.counter : spot,
+        )
+      : fromUsda;
+
+  /// The date to use it by when kept at [spot], whole or [cut].
+  DateTime? useByFor(DateTime today, StorageSpot spot, ProduceCut cut) {
+    final days = daysFor(spot, cut);
+    if (days == null) return null;
+    return DateTime(today.year, today.month, today.day + days);
+  }
 
   int? daysIn(StorageSpot spot) => switch (spot) {
     StorageSpot.counter => counterDays,
@@ -277,6 +346,24 @@ ProduceResult parseProduceResponse(String body) {
   final shelf = data['shelf_life_days'];
   final shelfMap = shelf is Map ? shelf : const {};
 
+  final plan = <ProduceCut, Map<StorageSpot, int?>>{};
+  final rawPlan = data['use_within'];
+  if (rawPlan is Map) {
+    for (final cut in ProduceCut.values) {
+      final byPlace = rawPlan[cut.name];
+      if (byPlace is! Map) continue;
+      plan[cut] = {
+        for (final spot in kProduceSpots) spot: _days(byPlace[spot.name]),
+      };
+    }
+  }
+  final rawUsda = data['usda_spots'];
+  final usdaSpots = <StorageSpot>{
+    if (rawUsda is List)
+      for (final s in rawUsda)
+        if (StorageSpot.parse(s) case final spot?) spot,
+  };
+
   return ProduceResult(
     name: name,
     category: categories.contains(category) ? category : 'other',
@@ -290,6 +377,10 @@ ProduceResult parseProduceResponse(String body) {
     fridgeDays: _days(shelfMap['fridge']),
     freezerDays: _days(shelfMap['freezer']),
     useWithinDays: _days(data['use_within_days']),
+    state: ProduceCut.parse(data['state']),
+    useWithin: plan,
+    usdaSpots: usdaSpots,
+    ripenFirst: data['ripen_first'] == true,
     source: _text(data['source']).isEmpty ? 'vision' : _text(data['source']),
     model: _text(data['model']),
     cached: data['cached'] == true,

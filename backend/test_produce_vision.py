@@ -78,6 +78,8 @@ def test_yellow_banana_is_ripe_with_usda_days():
     assert r['ok'] and r['name'] == 'Banana' and r['category'] == 'fruit'
     assert r['condition'] == 'ripe'
     assert r['shelf_life_days']['fridge'] == 3 and r['use_within_days'] == 3
+    assert r['state'] == 'whole' and 'fridge' in r['usda_spots']
+    assert r['use_within']['whole']['fridge'] == 3 and r['ranges']['cut']['counter'] is None
     assert r['source'] == 'usda+vision' and r['model'] == 'google-vision'
     feats = {f['type'] for f in srv.calls[0]['requests'][0]['features']}
     assert feats == {'LABEL_DETECTION', 'OBJECT_LOCALIZATION'}

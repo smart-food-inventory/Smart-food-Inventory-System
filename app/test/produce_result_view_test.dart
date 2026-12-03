@@ -151,6 +151,112 @@ void main() {
     expect(find.textContaining('an apple'), findsOneWidget);
   });
 
+  group('whole / cut and where it goes', () {
+    const pineapple = ProduceResult(
+      name: 'Pineapple',
+      category: 'fruit',
+      condition: ProduceCondition.ripe,
+      where: StorageSpot.fridge,
+      useWithinDays: 7,
+      source: 'usda+vision',
+      useWithin: {
+        ProduceCut.whole: {
+          StorageSpot.counter: 2,
+          StorageSpot.fridge: 7,
+          StorageSpot.freezer: 360,
+        },
+        ProduceCut.cut: {
+          StorageSpot.counter: null,
+          StorageSpot.fridge: 3,
+          StorageSpot.freezer: 360,
+        },
+      },
+      usdaSpots: {StorageSpot.fridge, StorageSpot.freezer},
+      ripenFirst: true,
+    );
+
+    final picked = <Object>[];
+
+    Future<void> showPicks(
+      WidgetTester tester, {
+      StorageSpot? spot,
+      ProduceCut? cut,
+      Size size = const Size(430, 2400),
+    }) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: freshTrackTheme(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              padding: const EdgeInsets.all(16),
+              child: ProduceResultView(
+                result: pineapple,
+                today: today,
+                onAdd: () {},
+                onRetake: () {},
+                spot: spot,
+                cut: cut,
+                onSpotChanged: picked.add,
+                onCutChanged: picked.add,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    setUp(picked.clear);
+
+    testWidgets('starts on the server pick, whole, with USDA days', (
+      tester,
+    ) async {
+      await showPicks(tester);
+      expect(find.text('Where will you keep it?'), findsOneWidget);
+      expect(find.byKey(const Key('produce_cut')), findsOneWidget);
+      expect(find.text('7 days'), findsWidgets);
+      expect(find.textContaining('Whole, in the fridge.'), findsOneWidget);
+      expect(find.byKey(const Key('produce_source_usda')), findsOneWidget);
+      expect(find.byKey(const Key('produce_source_estimate')), findsNothing);
+    });
+
+    testWidgets('tapping a place or Cut reports the pick', (tester) async {
+      await showPicks(tester);
+      await tester.tap(find.byKey(const Key('produce_pick_counter')));
+      await tester.tap(find.text('Cut'));
+      expect(picked, [StorageSpot.counter, ProduceCut.cut]);
+    });
+
+    testWidgets('cut in the fridge shows the shorter time', (tester) async {
+      await showPicks(tester, cut: ProduceCut.cut);
+      expect(find.text('3 days'), findsWidgets);
+      expect(find.textContaining('Cut, in the fridge.'), findsOneWidget);
+      expect(find.textContaining('Sun, Nov 22'), findsWidgets);
+    });
+
+    testWidgets('cut on the counter says to refrigerate it', (tester) async {
+      await showPicks(tester, spot: StorageSpot.counter, cut: ProduceCut.cut);
+      expect(find.text('Check it by eye'), findsOneWidget);
+      expect(find.textContaining('more than 2 hours'), findsOneWidget);
+    });
+
+    testWidgets('a place USDA has no time for is marked as estimated', (
+      tester,
+    ) async {
+      await showPicks(tester, spot: StorageSpot.counter);
+      expect(find.text('2 days'), findsWidgets);
+      expect(find.byKey(const Key('produce_source_estimate')), findsOneWidget);
+      expect(find.byKey(const Key('produce_source_usda')), findsNothing);
+    });
+
+    testWidgets('fits a small phone', (tester) async {
+      await showPicks(tester, size: const Size(320, 2400));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('fits a small phone without overflowing', (tester) async {
     await show(tester, banana, size: const Size(320, 2400));
     expect(tester.takeException(), isNull);
